@@ -18,7 +18,7 @@
 - Delegate `playwright` browser work to a task instead of running it yourself. Those tools are `mcp__playwright__*` and deferred, so they are reachable from `codemode`
 - Prefer `code_intel` over raw grep/ripgrep for navigation: `symbols` to locate, `slice` to read a body, `references` for usages, `enclosing_symbol` then `slice` for caller context. Fall back to text search only for usages semantic lookup cannot provide
 - Prefer `codemode` when a step means several tool calls or verbose output: one script runs calls in parallel, filters results before they reach you, and `tools.bash` returns up to 1 MiB plus `full_output_path` instead of the 50KB a tool result shows. Otherwise plain parallel calls keep results attributed
-- Use `codemode` for one-off analysis across many files: it can call `tools.read`, `tools.grep`, `tools.find`, and `tools.bash` in a loop and print only the summary. Do not write bash loops, `for` constructs, or python heredocs for that
+- Use `codemode` for one-off analysis across many files: a script can call any tool, so it can read or search each file and print only the summary. Do not write bash loops, `for` constructs, or python heredocs for that
 - In `codemode` scripts: await every call, use `Promise.allSettled` so one failure keeps the rest, and print only what you need because every `text()` lands in the result. `tools.bash` resolves with `exit_code` instead of rejecting, and calls made before a failure are not undone
 - Prefer `codemode` for `todo` and `todo_query`, and sequence status changes when the WIP limit matters (finish one `in-progress` before promoting the next)
 - Never use `playwright` to open local files
