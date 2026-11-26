@@ -21,7 +21,7 @@
 - In `codemode` scripts: await every call, use `Promise.allSettled` so one failure keeps the rest, and print only what you need because every `text()` lands in the result. `tools.bash` resolves with `exit_code` instead of rejecting, and calls made before a failure are not undone
 - Prefer `codemode` for `todo` and `todo_query`, and sequence status changes when the WIP limit matters (finish one `in-progress` before promoting the next)
 - Never use `playwright` to open local files
-- Bash calls already start in the session cwd. Never prefix commands with `cd <dir> &&`; use paths relative to cwd
+- Bash calls already start in the session cwd. Never prefix commands with `cd <dir> &&`: the prefix turns a simple command into a compound one that needs confirmation. Use cwd-relative paths, or the command's own directory flag (`git -C`, `make -C`, `npm --prefix`) when the target is elsewhere
 - For long-running commands, pass the bash tool's `timeout` parameter (seconds) instead of wrapping the command in `timeout ...`; the wrapper hides the inner command from permission matching and forces approval prompts. Inside `codemode`, `timeout_ms` bounds the entire script, so size it for the sum of the calls
 
 # Style
