@@ -36,6 +36,7 @@ import {
 	dangerReasonForCommandText,
 	dangerReasonForParsedCommand,
 	getFirstUnapprovedParsedCommand,
+	getFirstBlockedParsedCommand,
 	isAllParsedCommandsAllowed,
 	isParsedCommandAllowed,
 	sandboxFallbackModeForPolicy,
@@ -66,6 +67,7 @@ const TEST_SCRATCH_DIR = path.join(process.cwd(), ".tmp", "permissions-tests");
 /** Directory the mocked `getAgentDir()` resolves to for this test file. */
 const MOCKED_AGENT_DIR = "/tmp";
 const MOCKED_GLOBAL_CONFIG_PATH = path.join(MOCKED_AGENT_DIR, "permissions.jsonc");
+const MOCKED_APPROVALS_PATH = path.join(MOCKED_AGENT_DIR, "permissions-approvals.json");
 
 /**
  * Writes the mocked global permissions config for the duration of `run`.
@@ -140,6 +142,7 @@ let configModule: typeof import("./config");
 beforeAll(async () => {
 	// A timed-out test can leave the mocked global config behind; start from a clean slate.
 	await fs.rm(MOCKED_GLOBAL_CONFIG_PATH, { force: true });
+	await fs.rm(MOCKED_APPROVALS_PATH, { force: true });
 	const td = process.env.TMPDIR || os.tmpdir();
 	await fs.mkdir(td, { recursive: true });
 	await fs.rm(TEST_SCRATCH_DIR, { recursive: true, force: true });
@@ -1837,12 +1840,32 @@ describe("permissions extension sandbox lifecycle", () => {
 		hasUI?: boolean;
 		flags?: Record<string, boolean | string>;
 		config?: Record<string, unknown>;
+		approvals?: Array<{
+			tool: ApprovalRecord["tool"];
+			scopeType: ApprovalRecord["scopeType"];
+			scopeValue: string;
+		}>;
 	}) {
 		await fs.mkdir(TEST_SCRATCH_DIR, { recursive: true });
 		const tmp = await fs.mkdtemp(path.join(TEST_SCRATCH_DIR, "perm-extension-probe-"));
 		const cwd = path.join(tmp, "repo");
 		const sandboxTmpDir = path.join(tmp, "sandbox-tmp");
 		const previousGlobalConfig = await fs.readFile(MOCKED_GLOBAL_CONFIG_PATH, "utf8").catch(() => undefined);
+		const previousApprovals = await fs.readFile(MOCKED_APPROVALS_PATH, "utf8").catch(() => undefined);
+		if (options.approvals) {
+			await fs.writeFile(
+				MOCKED_APPROVALS_PATH,
+				JSON.stringify({
+					approvals: options.approvals.map((approval) => ({
+						...approval,
+						projectRoot: canonicalizePath(cwd),
+						agentName: "default",
+						createdAt: 0,
+					})),
+				}),
+				"utf8",
+			);
+		}
 		await fs.writeFile(MOCKED_GLOBAL_CONFIG_PATH, JSON.stringify({ projectConfig: "always" }), "utf8");
 		await fs.mkdir(path.join(cwd, ".pi"), { recursive: true });
 		await fs.writeFile(
@@ -1937,6 +1960,10 @@ describe("permissions extension sandbox lifecycle", () => {
 				Date.now = originalDateNow;
 				if (previousGlobalConfig === undefined) await fs.rm(MOCKED_GLOBAL_CONFIG_PATH, { force: true });
 				else await fs.writeFile(MOCKED_GLOBAL_CONFIG_PATH, previousGlobalConfig, "utf8");
+				if (options.approvals) {
+					if (previousApprovals === undefined) await fs.rm(MOCKED_APPROVALS_PATH, { force: true });
+					else await fs.writeFile(MOCKED_APPROVALS_PATH, previousApprovals, "utf8");
+				}
 				await fs.rm(tmp, { recursive: true, force: true });
 			},
 		};
@@ -2228,11 +2255,59 @@ describe("permissions extension sandbox lifecycle", () => {
 
 		const title = approvalTitles[0] ?? "";
 		const options = approvalOptions[0] ?? [];
-		expect(title).toContain("Note:\n  Complex shell command requires confirmation");
+		expect(title).toContain(
+			"Note:\n  Complex shell command: split it into separate calls, or move the loop into a script file",
+		);
 		expect(title).not.toContain("Reusable prefix");
 		expect(title).not.toContain("Unapproved segment");
 		expect(options).toContain("Allow this exact command for this session");
 		expect(options.some((option) => option.includes("`cd *`"))).toBe(false);
+	});
+
+	it("blocks a segment even when the whole command was approved", async () => {
+		const approvalOptions: string[][] = [];
+		const harness = await createHarness({
+			mode: "full-access",
+			rules: [
+				{ tool: "bash", match: "^cd\\b", action: "allow" },
+				{ tool: "bash", match: "^rm\\b", action: "block", reason: "Deletes stay blocked" },
+				{ tool: "bash", action: "ask" },
+			],
+			approvals: [{ tool: "bash", scopeType: "bash-exact", scopeValue: "cd /repo && rm -rf build" }],
+			approvalOptions,
+		});
+		const result = await callTool(harness, "bash", { command: "cd /repo && rm -rf build" });
+
+		expectBlocked(result, "Deletes stay blocked");
+		expect(approvalOptions).toHaveLength(0);
+	});
+
+	it("blocks a segment even when a prefix approval covers it", async () => {
+		const harness = await createHarness({
+			mode: "full-access",
+			rules: [
+				{ tool: "bash", match: "^rm\\b", action: "block", reason: "Deletes stay blocked" },
+				{ tool: "bash", action: "ask" },
+			],
+			approvals: [{ tool: "bash", scopeType: "bash-prefix", scopeValue: "rm" }],
+		});
+		const result = await callTool(harness, "bash", { command: "rm -rf build" });
+
+		expectBlocked(result, "Deletes stay blocked");
+	});
+
+	it("still lets a saved approval settle an ask", async () => {
+		const approvalOptions: string[][] = [];
+		const harness = await createHarness({
+			mode: "full-access",
+			rules: [{ tool: "bash", action: "ask" }],
+			approvals: [{ tool: "bash", scopeType: "bash-exact", scopeValue: "bun test" }],
+			approvalOptions,
+		});
+		const result = await callTool(harness, "bash", { command: "bun test" });
+
+		expect(result).toBeUndefined();
+		expect(approvalOptions).toHaveLength(0);
 	});
 
 	it("keeps a distinct approval target visible after a huge full command", async () => {
@@ -4114,6 +4189,17 @@ describe("tree-sitter policy integration", () => {
 		const unapproved = getFirstUnapprovedParsedCommand(parsed, allowRules);
 		expect(unapproved).toBeDefined();
 		expect(unapproved!.name).toBe("rm");
+	});
+
+	it("never lets an approval cover a blocked segment", async () => {
+		const parsed = await parseBashCommand("cd /path && rm -rf foo");
+		const blockRules: Rule[] = [{ tool: "bash", match: "^rm\\b", action: "block", reason: "no deletes" }];
+		const approveEverything = () => true;
+
+		expect(getFirstBlockedParsedCommand(parsed, blockRules)?.command.name).toBe("rm");
+		expect(getFirstBlockedParsedCommand(parsed, blockRules)?.rule.reason).toBe("no deletes");
+		expect(getFirstUnapprovedParsedCommand(parsed, blockRules, approveEverything)?.name).toBe("rm");
+		expect(canAutoApproveParsedBash(parsed, blockRules, approveEverything)).toBe(false);
 	});
 
 	it("respects approval callback for parsed commands", async () => {

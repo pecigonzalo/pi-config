@@ -374,10 +374,10 @@ export function isParsedCommandAllowed(cmd: ParsedCommand, rules: Rule[]): boole
 	const effective = unwrapCommand(cmd);
 	// Rules match the original source (keeps redirect-target patterns working) plus the
 	// effective command text, so a `ls *` allow/block rule also governs `command ls`.
-	const targets = effective && effective !== cmd ? [cmd.source, effective.command] : [cmd.source];
+	const targets = ruleTargets(cmd);
 	// A block rule (explicit or catch-all) always wins: `block all bash` must stay
 	// block-all-bash, not "block-all-bash except sleep".
-	if (matchBashRule(rules, targets, false)?.action === "block") return false;
+	if (blockingRuleFor(cmd, rules)) return false;
 
 	if (effective === undefined) {
 		// Wrapper that runs nothing: `command -v name` is a read-only lookup and is safe;
@@ -420,6 +420,35 @@ function matchBashRule(rules: Rule[], targets: string[], explicitOnly: boolean):
 	return undefined;
 }
 
+function ruleTargets(cmd: ParsedCommand): string[] {
+	const effective = unwrapCommand(cmd);
+	return effective && effective !== cmd ? [cmd.source, effective.command] : [cmd.source];
+}
+
+/**
+ * The block rule that forbids this segment, if any. A block is final: neither a saved approval
+ * nor the static safe-segment list can overrule it.
+ */
+function blockingRuleFor(cmd: ParsedCommand, rules: Rule[]): Rule | undefined {
+	const rule = matchBashRule(rules, ruleTargets(cmd), false);
+	return rule?.action === "block" ? rule : undefined;
+}
+
+/**
+ * First segment a block rule forbids, with the rule that forbids it. Callers must return a block
+ * instead of offering approval: approvals settle `ask` results only.
+ */
+export function getFirstBlockedParsedCommand(
+	parsed: ParsedBash,
+	rules: Rule[],
+): { command: ParsedCommand; rule: Rule } | undefined {
+	for (const command of parsed.commands) {
+		const rule = blockingRuleFor(command, rules);
+		if (rule) return { command, rule };
+	}
+	return undefined;
+}
+
 /**
  * Check if a parsed command is covered by existing approvals.
  */
@@ -437,6 +466,9 @@ export function getFirstUnapprovedParsedCommand(
 	isApproved?: (candidate: string) => boolean,
 ): ParsedCommand | undefined {
 	for (const cmd of parsed.commands) {
+		// A blocked segment stays blocked even when an approval matches it, so the caller can
+		// block instead of prompting for something the policy forbids.
+		if (blockingRuleFor(cmd, rules)) return cmd;
 		if (isParsedCommandAllowed(cmd, rules)) continue;
 		if (isApproved && isParsedCommandApproved(cmd, isApproved)) continue;
 		return cmd;

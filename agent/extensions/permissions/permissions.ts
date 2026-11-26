@@ -238,6 +238,7 @@ import {
 } from "./matching";
 import {
 	canAutoApproveParsedBash,
+	getFirstBlockedParsedCommand,
 	getFirstUnapprovedParsedCommand,
 	isAllParsedCommandsAllowed,
 	sandboxFallbackModeForPolicy,
@@ -1659,13 +1660,13 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 		projectRoot: string,
 		ctx: ExtensionContext,
 	): Promise<PermissionDecision> {
+		const blockBashSegment = (rule: Rule): PermissionDecision => {
+			const reason = rule.reason ?? `Blocked by permissions policy (profile: ${agentName})`;
+			if (ctx.hasUI) ctx.ui.notify(`🚫 bash: ${reason}`, "warning");
+			return blockPermission(reason);
+		};
 		const policy = activePolicy(configWithModeOverride(), agentName, profileName);
 		const bashApprovals = [...persistentApprovals, ...sessionBashApprovals];
-		// Approvals are checked per parsed segment below, so prefix approvals cannot widen to the
-		// whole chain here; only an exact approval for this command short-circuits.
-		if (approvalsCoverBashCommand(bashApprovals, command, projectRoot, agentName, approvalsSettings)) {
-			return ALLOW_PERMISSION;
-		}
 		const isApprovedBashSegment = (candidate: string) =>
 			approvalsCoverBash(bashApprovals, candidate, projectRoot, agentName, approvalsSettings);
 
@@ -1682,6 +1683,17 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 		if (fallbackMode === "block-all-bash") {
 			return blockPermission(`Bash blocked: sandbox unavailable in ${policy.mode} mode`);
 		}
+		// Block rules are final: they are checked before any approval can short-circuit the
+		// call, so an approval saved earlier never outlives a rule added later.
+		if (parsedBash) {
+			const blocked = getFirstBlockedParsedCommand(parsedBash, policy.rules);
+			if (blocked) return blockBashSegment(blocked.rule);
+		}
+		// A saved approval only settles asks. It is checked after block rules, so an exact
+		// approval cannot bypass a block rule added after it was saved.
+		if (approvalsCoverBashCommand(bashApprovals, command, projectRoot, agentName, approvalsSettings)) {
+			return ALLOW_PERMISSION;
+		}
 		if (fallbackMode === "ask-all-bash") {
 			return askPermission(
 				"bash",
@@ -1696,6 +1708,8 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 		// name checks). Without a parse there is no way to prove a command is safe, so fail
 		// closed to a whole-command confirmation, like the ask-all-bash sandbox fallback.
 		if (!parsedBash) {
+			const rule = policy.rules.length > 0 ? matchRule(policy.rules, "bash", input) : undefined;
+			if (rule?.action === "block") return blockBashSegment(rule);
 			return askPermission(
 				"bash",
 				input,
@@ -1736,9 +1750,7 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 		}
 
 		if (rule.action === "block") {
-			const reason = rule.reason ?? `Blocked by permissions policy (profile: ${agentName})`;
-			if (ctx.hasUI) ctx.ui.notify(`🚫 bash: ${reason}`, "warning");
-			return blockPermission(reason);
+			return blockBashSegment(rule);
 		}
 
 		if (rule.action === "ask") {
@@ -1772,7 +1784,7 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 				const note = unapprovedSegment
 					? `Unapproved shell segment: ${unapprovedSegment}`
 					: parsedBash.isComplex
-						? "Complex shell command requires confirmation"
+						? "Complex shell command: split it into separate calls, or move the loop into a script file"
 						: undefined;
 				if (note) {
 					return askPermission("bash", input, note, projectRoot, ctx, unapprovedSegment, unapprovedParsed);
