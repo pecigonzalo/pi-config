@@ -2,35 +2,33 @@ export type ProtectedResourceAccess = "read" | "write";
 
 export interface ProtectedResourceSandboxDenySpec {
 	globs: readonly string[];
-	includeGitMetadataPaths?: boolean;
+	/** Repository metadata paths to deny in addition to `globs` when resolved from cwd. */
+	gitMetadata?: "hooks" | "config";
 }
 
 interface ProtectedResourceDefinition {
 	id: string;
 	match: string;
-	denyRead?: boolean;
-	denyWrite?: boolean;
-	sandboxDenyRead?: readonly string[];
-	sandboxDenyWrite?: readonly string[];
-	sandboxDenyWriteGitMetadata?: boolean;
+	/** Reads of this resource are protected. */
+	read?: boolean;
+	/** Writes to this resource are protected. */
+	write?: boolean;
+	sandboxRead?: readonly string[];
+	sandboxWrite?: readonly string[];
+	gitMetadataWrite?: "hooks" | "config";
 }
 
-export const GIT_METADATA_PROTECTED_RESOURCE_MATCH = "(^|[/])\\.git/(hooks/|config$)";
+export const GIT_HOOKS_PROTECTED_RESOURCE_MATCH = "(^|[/])\\.git/hooks/";
+export const GIT_CONFIG_PROTECTED_RESOURCE_MATCH = "(^|[/])\\.git/config$";
 
 const ENV_FILE_GLOBS = ["**/.env", "**/.env.*"] as const;
 const KEY_MATERIAL_GLOBS = ["**/*.pem", "**/*.key", "**/*.p12", "**/*.pfx", "**/*.crt", "**/*.ca-bundle"] as const;
 
 const ENV_FILES_PROTECTED_RESOURCE_MATCH = "\\.env(\\..+)?$";
 
-/** True for the built-in env-file protection pattern (the only resource with a soft write policy). */
-export function isEnvFilesProtectedMatch(match: string): boolean {
-	return match === ENV_FILES_PROTECTED_RESOURCE_MATCH;
-}
-
 /**
  * Env templates document required variables and hold no secrets, so reads of them are exempt
- * inside the workspace. Env writes also resolve to "ask" by default, which is why the sandbox
- * does not hard-deny them.
+ * inside the workspace.
  */
 const ENV_FILE_TEMPLATE_GLOBS = [
 	"**/.env.example",
@@ -40,76 +38,83 @@ const ENV_FILE_TEMPLATE_GLOBS = [
 	"**/.env.defaults",
 ] as const;
 
+/**
+ * Every entry is protected in the direction its flags name, and resolves to `ask` unless the
+ * `readAction`/`writeAction` settings harden that direction. Sandbox denies are derived from the
+ * resolved action, so the globs below only take effect when the direction is `"block"`.
+ */
 const BUILTIN_PROTECTED_RESOURCES: readonly ProtectedResourceDefinition[] = [
 	{
 		id: "env-files",
 		match: ENV_FILES_PROTECTED_RESOURCE_MATCH,
-		denyRead: true,
-		denyWrite: true,
-		sandboxDenyRead: ENV_FILE_GLOBS,
-		sandboxDenyWrite: ENV_FILE_GLOBS,
+		read: true,
+		write: true,
+		sandboxRead: ENV_FILE_GLOBS,
+		sandboxWrite: ENV_FILE_GLOBS,
 	},
 	{
 		id: "key-material",
 		match: "\\.(pem|key|p12|pfx|crt|ca-bundle)$",
-		denyRead: true,
-		denyWrite: true,
-		sandboxDenyRead: KEY_MATERIAL_GLOBS,
-		sandboxDenyWrite: KEY_MATERIAL_GLOBS,
+		read: true,
+		write: true,
+		sandboxRead: KEY_MATERIAL_GLOBS,
+		sandboxWrite: KEY_MATERIAL_GLOBS,
 	},
 	{
 		id: "credential-directories",
 		match: "(^|[/])(\\.aws[/]|\\.ssh[/]|\\.gnupg[/])",
-		denyRead: true,
-		sandboxDenyRead: ["**/.aws", "**/.aws/**", "**/.ssh", "**/.ssh/**", "**/.gnupg", "**/.gnupg/**"],
+		read: true,
+		sandboxRead: ["**/.aws", "**/.aws/**", "**/.ssh", "**/.ssh/**", "**/.gnupg", "**/.gnupg/**"],
 	},
 	{
-		id: "git-hooks-and-config",
-		match: GIT_METADATA_PROTECTED_RESOURCE_MATCH,
-		denyWrite: true,
-		sandboxDenyWrite: ["**/.git/hooks", "**/.git/hooks/**", "**/.git/config"],
-		sandboxDenyWriteGitMetadata: true,
+		id: "git-hooks",
+		match: GIT_HOOKS_PROTECTED_RESOURCE_MATCH,
+		write: true,
+		sandboxWrite: ["**/.git/hooks", "**/.git/hooks/**"],
+		gitMetadataWrite: "hooks",
+	},
+	{
+		id: "git-config",
+		match: GIT_CONFIG_PROTECTED_RESOURCE_MATCH,
+		write: true,
+		sandboxWrite: ["**/.git/config"],
+		gitMetadataWrite: "config",
 	},
 	{
 		id: "shell-startup-files",
 		match: "(^|[/])(\\.bashrc|\\.bash_profile|\\.zshrc|\\.zprofile|\\.profile)$",
-		denyWrite: true,
-		sandboxDenyWrite: ["**/.bashrc", "**/.bash_profile", "**/.zshrc", "**/.zprofile", "**/.profile"],
+		write: true,
+		sandboxWrite: ["**/.bashrc", "**/.bash_profile", "**/.zshrc", "**/.zprofile", "**/.profile"],
 	},
 	{
 		id: "developer-config-files",
 		match: "(^|[/])\\.(gitconfig|gitmodules|ripgreprc)$",
-		denyWrite: true,
-		sandboxDenyWrite: ["**/.gitconfig", "**/.gitmodules", "**/.ripgreprc"],
+		write: true,
+		sandboxWrite: ["**/.gitconfig", "**/.gitmodules", "**/.ripgreprc"],
 	},
 	{
 		id: "mcp-config-file",
 		match: "(^|[/])\\.mcp\\.json$",
-		denyWrite: true,
-		sandboxDenyWrite: ["**/.mcp.json"],
+		write: true,
+		sandboxWrite: ["**/.mcp.json"],
 	},
 	{
 		id: "editor-directories",
 		match: "(^|[/])(\\.vscode/|\\.idea/)",
-		denyWrite: true,
-		sandboxDenyWrite: ["**/.vscode", "**/.vscode/**", "**/.idea", "**/.idea/**"],
+		write: true,
+		sandboxWrite: ["**/.vscode", "**/.vscode/**", "**/.idea", "**/.idea/**"],
 	},
 	{
 		id: "claude-extension-directories",
 		match: "(^|[/])\\.claude/(commands/|agents/)",
-		denyWrite: true,
-		sandboxDenyWrite: [
-			"**/.claude/commands",
-			"**/.claude/commands/**",
-			"**/.claude/agents",
-			"**/.claude/agents/**",
-		],
+		write: true,
+		sandboxWrite: ["**/.claude/commands", "**/.claude/commands/**", "**/.claude/agents", "**/.claude/agents/**"],
 	},
 ] as const;
 
 export function getBuiltinProtectedResourceMatches(access: ProtectedResourceAccess): string[] {
 	return BUILTIN_PROTECTED_RESOURCES.filter((resource) =>
-		access === "read" ? resource.denyRead === true : resource.denyWrite === true,
+		access === "read" ? resource.read === true : resource.write === true,
 	).map((resource) => resource.match);
 }
 
@@ -125,12 +130,9 @@ export function getProtectedResourceSandboxDenySpec(
 	const resource = BUILTIN_PROTECTED_RESOURCES.find((candidate) => candidate.match === match);
 	if (!resource) return undefined;
 
-	const globs = access === "read" ? resource.sandboxDenyRead : resource.sandboxDenyWrite;
-	const includeGitMetadataPaths = access === "write" && resource.sandboxDenyWriteGitMetadata === true;
-	if ((!globs || globs.length === 0) && !includeGitMetadataPaths) return undefined;
+	const globs = access === "read" ? resource.sandboxRead : resource.sandboxWrite;
+	const gitMetadata = access === "write" ? resource.gitMetadataWrite : undefined;
+	if ((!globs || globs.length === 0) && gitMetadata === undefined) return undefined;
 
-	return {
-		globs: globs ?? [],
-		includeGitMetadataPaths: includeGitMetadataPaths || undefined,
-	};
+	return { globs: globs ?? [], gitMetadata };
 }

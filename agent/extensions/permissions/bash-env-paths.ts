@@ -7,9 +7,9 @@
  * common literal forms: existing env files named in the command, output redirections, and the
  * usual write commands.
  *
- * It is deliberately best-effort. A dynamic path (`cat "$FILE"`) is not detected; hard-blocked
- * resources stay enforced by the sandbox, and `readAction`/`envWriteAction: "block"` restores
- * the sandbox denial for env files.
+ * It is deliberately best-effort. A dynamic path (`cat "$FILE"`) is not detected; hardening a
+ * direction with `readAction`/`writeAction: "block"` restores the sandbox denial and the whole
+ * class of protected paths is enforced by the OS again.
  */
 
 import * as fs from "node:fs";
@@ -143,7 +143,7 @@ export function findBashEnvPathHit(
 		if (!isEnvFilePath(token)) return;
 		const path = tryCanonicalize(token, cwd);
 		if (!path) return;
-		const action = protectedResources.envWriteAction;
+		const action = protectedResources.writeAction;
 		add({ action, kind: "write", path, reason: hitReason(action, "write", path) });
 	};
 

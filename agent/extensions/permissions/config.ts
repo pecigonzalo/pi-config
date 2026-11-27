@@ -3,11 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { getBuiltinPermissionRules } from "./default-rules";
-import {
-	getBuiltinProtectedResourceMatches,
-	getBuiltinProtectedWorkspaceReadGlobs,
-	isEnvFilesProtectedMatch,
-} from "./protected-resources";
+import { getBuiltinProtectedResourceMatches, getBuiltinProtectedWorkspaceReadGlobs } from "./protected-resources";
 import {
 	type AgentProfile,
 	type EffectivePolicy,
@@ -394,29 +390,19 @@ export function loadConfig(
 export function resolveProtectedResources(config: PermissionsConfig): ResolvedProtectedResources {
 	const settings = config.protectedResources ?? {};
 	const enabled = settings.enabled ?? true;
-	if (!enabled) return { denyRead: [], denyWrite: [], workspaceRead: [], readAction: "ask", envWriteAction: "ask" };
+	if (!enabled) return { denyRead: [], denyWrite: [], workspaceRead: [], readAction: "ask", writeAction: "ask" };
 
-	const useDefaults = settings.defaults ?? true;
-	const denyReadSource = [
-		...(useDefaults ? getBuiltinProtectedResourceMatches("read") : []),
-		...(settings.addDenyRead ?? []),
-	];
-	const denyWriteSource = [
-		...(useDefaults ? getBuiltinProtectedResourceMatches("write") : []),
-		...(settings.addDenyWrite ?? []),
-	];
+	const denyReadSource = [...getBuiltinProtectedResourceMatches("read"), ...(settings.addDenyRead ?? [])];
+	const denyWriteSource = [...getBuiltinProtectedResourceMatches("write"), ...(settings.addDenyWrite ?? [])];
 	const unprotectRead = new Set(settings.unprotectRead ?? []);
 	const unprotectWrite = new Set(settings.unprotectWrite ?? []);
 
 	return {
 		denyRead: dedupeStrings(denyReadSource.filter((r) => !unprotectRead.has(r))),
 		denyWrite: dedupeStrings(denyWriteSource.filter((r) => !unprotectWrite.has(r))),
-		workspaceRead: dedupeStrings([
-			...(useDefaults ? getBuiltinProtectedWorkspaceReadGlobs() : []),
-			...(settings.workspaceRead ?? []),
-		]),
+		workspaceRead: dedupeStrings([...getBuiltinProtectedWorkspaceReadGlobs(), ...(settings.workspaceRead ?? [])]),
 		readAction: settings.readAction ?? "ask",
-		envWriteAction: settings.envWriteAction ?? "ask",
+		writeAction: settings.writeAction ?? "ask",
 	};
 }
 
@@ -436,7 +422,7 @@ export function compileProtectedRules(protectedResources: ResolvedProtectedResou
 		rules.push(rule("read", match, protectedResources.readAction));
 	}
 	for (const match of protectedResources.denyWrite) {
-		const action = protectedResources.envWriteAction === "ask" && isEnvFilesProtectedMatch(match) ? "ask" : "block";
+		const action = protectedResources.writeAction;
 		rules.push(rule("write", match, action), rule("edit", match, action));
 	}
 	return rules;
@@ -468,7 +454,7 @@ export function compileModeDefaults(mode: PermissionMode): { rules: Rule[]; exte
 					rule.tool === "bash"
 						? {
 								...rule,
-								reason: "Auto mode requires confirmation for shell commands unless explicitly allowed or auto-reviewed by the classifier",
+								reason: "Auto mode runs shell commands in the sandbox and sends the rest to the classifier",
 							}
 						: rule,
 				),
@@ -480,9 +466,12 @@ export function compileModeDefaults(mode: PermissionMode): { rules: Rule[]; exte
 				externalPath: "ask",
 				rules: [
 					{
+						// The sandbox is the boundary for shell commands, so asking for every one of them
+						// would be a second gate on the same decision. Dangerous segments still stop and
+						// ask (see isParsedCommandAllowed), and the no-sandbox fallback asks for everything.
 						tool: "bash",
-						action: "ask",
-						reason: "Workspace-write mode requires confirmation for shell commands unless explicitly allowed",
+						action: "allow",
+						reason: "Shell commands run inside the sandbox; dangerous segments still require confirmation",
 					},
 				],
 			};
@@ -554,7 +543,7 @@ export function activePolicy(config: PermissionsConfig, agentName: string, profi
 	// Configurable rule layering (first matching rule wins):
 	//   1. user-configured `default.rules`
 	//   2. builtin safe defaults — user rules can override these
-	//   3. mode defaults (plan read-only, workspace-write bash ask, ...)
+	//   3. mode defaults (plan read-only, workspace-write sandboxed bash, ...)
 	// Profile and agent layers are applied on top of this list. `inherit: false` replaces it,
 	// which is why invariant rules are prepended afterwards instead of participating here.
 	let effective = {

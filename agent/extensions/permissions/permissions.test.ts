@@ -17,7 +17,7 @@ import {
 	getApprovalsSettings,
 } from "./approvals";
 import { constrainCodemodePolicy, resolveCodemodePolicy } from "./codemode";
-import { GIT_METADATA_PROTECTED_RESOURCE_MATCH } from "./protected-resources";
+import { GIT_CONFIG_PROTECTED_RESOURCE_MATCH, GIT_HOOKS_PROTECTED_RESOURCE_MATCH } from "./protected-resources";
 import {
 	canonicalizePath,
 	canonicalizePathToken,
@@ -49,6 +49,7 @@ import {
 	getWorkspaceWritePaths,
 	isSandboxWriteAllowedForPath,
 	matchSandboxBypassCommand,
+	collectSandboxDenialLines,
 	runSandboxedCommand,
 	SandboxRuntimeAdapter,
 } from "./sandbox";
@@ -128,7 +129,7 @@ const DEFAULT_PROTECTED_RESOURCES = {
 	denyWrite: [] as string[],
 	workspaceRead: [] as string[],
 	readAction: "ask" as const,
-	envWriteAction: "ask" as const,
+	writeAction: "ask" as const,
 };
 
 const noopSandboxManager = {
@@ -223,13 +224,15 @@ describe("permissions config merge", () => {
 		const configPath = path.join("/repo", ".git", "config");
 
 		for (const tool of ["write", "edit"] as const) {
+			// Hooks and config ask so `git checkout -b`, `git push -u`, and `pre-commit install`
+			// can proceed after confirmation instead of failing inside git with EPERM.
 			const hookRule = matchRule(policy.rules, tool, { path: hookPath });
-			expect(hookRule?.action).toBe("block");
-			expect(hookRule?.reason).toBe("Blocked by protected resource policy");
+			expect(hookRule?.action).toBe("ask");
+			expect(hookRule?.reason).toBe("Protected resource requires confirmation");
 
 			const configRule = matchRule(policy.rules, tool, { path: configPath });
-			expect(configRule?.action).toBe("block");
-			expect(configRule?.reason).toBe("Blocked by protected resource policy");
+			expect(configRule?.action).toBe("ask");
+			expect(configRule?.reason).toBe("Protected resource requires confirmation");
 		}
 	});
 
@@ -301,7 +304,6 @@ describe("permissions config merge", () => {
 		const resolved = configModule.resolveProtectedResources({
 			protectedResources: {
 				enabled: true,
-				defaults: true,
 				addDenyRead: ["(^|[/])secrets/"],
 				unprotectRead: ["\\.env(\\..+)?$"],
 			},
@@ -354,23 +356,23 @@ describe("permissions config merge", () => {
 		expect(rule?.reason).toBe("Blocked by protected resource policy");
 	});
 
-	it("resolves env writes to ask by default and honours a hard block override", () => {
+	it("resolves protected writes to ask by default and honours a hard block override", () => {
 		const askPolicy = configModule.activePolicy({}, "default");
-		for (const tool of ["write", "edit"] as const) {
-			const rule = matchRule(askPolicy.rules, tool, { path: "/repo/.env" });
-			expect(rule?.action).toBe("ask");
-			expect(rule?.protectedAccess).toBe("write");
-			expect(rule?.autoReview).toBe(false);
+		for (const target of ["/repo/.env", "/repo/server.pem", "/repo/.git/config", "/repo/.git/hooks/pre-commit"]) {
+			for (const tool of ["write", "edit"] as const) {
+				const rule = matchRule(askPolicy.rules, tool, { path: target });
+				expect(rule?.action).toBe("ask");
+				expect(rule?.protectedAccess).toBe("write");
+				expect(rule?.autoReview).toBe(false);
+			}
 		}
-		// Non-env writes stay hard-blocked.
-		expect(matchRule(askPolicy.rules, "write", { path: "/repo/server.pem" })?.action).toBe("block");
 
-		expect(configModule.resolveProtectedResources({}).envWriteAction).toBe("ask");
+		expect(configModule.resolveProtectedResources({}).writeAction).toBe("ask");
 		expect(
-			configModule.resolveProtectedResources({ protectedResources: { envWriteAction: "block" } }).envWriteAction,
+			configModule.resolveProtectedResources({ protectedResources: { writeAction: "block" } }).writeAction,
 		).toBe("block");
 
-		const blockPolicy = configModule.activePolicy({ protectedResources: { envWriteAction: "block" } }, "default");
+		const blockPolicy = configModule.activePolicy({ protectedResources: { writeAction: "block" } }, "default");
 		const blocked = matchRule(blockPolicy.rules, "write", { path: "/repo/.env" });
 		expect(blocked?.action).toBe("block");
 		expect(blocked?.reason).toBe("Blocked by protected resource policy");
@@ -668,7 +670,9 @@ describe("auto mode", () => {
 		const policy = configModule.activePolicy({ default: { mode: "auto" } }, "default");
 		expect(policy.mode).toBe("auto");
 		expect(policy.externalPath).toBe("ask");
-		expect(policy.rules.some((rule) => rule.tool === "bash" && rule.action === "ask")).toBe(true);
+		// The sandbox gates shell commands; the classifier only sees the segments that escape it.
+		expect(policy.rules.some((rule) => rule.tool === "bash" && rule.action === "allow")).toBe(true);
+		expect(policy.rules.some((rule) => rule.tool === "bash" && rule.action === "ask")).toBe(false);
 	});
 
 	it("can be scoped to a single agent profile without changing the global default", () => {
@@ -1370,6 +1374,42 @@ describe("sandboxed command runner", () => {
 
 		expect(result.exitCode).toBe(0);
 		expect(chunks.join("")).toContain("hello from sandbox");
+	});
+
+	it("annotates denials the sandbox enforced but could not prompt for", async () => {
+		const chunks: string[] = [];
+		await runSandboxedCommand(
+			{
+				initialize: async () => {},
+				reset: async () => {},
+				wrapWithSandbox: async (command) => command,
+			},
+			{
+				command: "printf 'error: could not write config file .git/config: Operation not permitted\\n' >&2",
+				cwd: process.cwd(),
+				onData: (chunk) => chunks.push(chunk.toString("utf8")),
+			},
+		);
+
+		const output = chunks.join("");
+		expect(output).toContain("<sandbox_violations>");
+		expect(output).toContain("could not write config file .git/config");
+	});
+
+	it("collects denial lines without duplicating or flooding them", () => {
+		const lines = collectSandboxDenialLines(
+			[
+				"fatal: could not write config file .git/config: Operation not permitted",
+				"fatal: could not write config file .git/config: Operation not permitted",
+				"touch: /root/x: Permission denied",
+				"all good",
+			].join("\n"),
+		);
+
+		expect(lines).toEqual([
+			"fatal: could not write config file .git/config: Operation not permitted",
+			"touch: /root/x: Permission denied",
+		]);
 	});
 
 	it("reuses the global Go download cache through a read-only file proxy", async () => {
@@ -2282,6 +2322,25 @@ describe("permissions extension sandbox lifecycle", () => {
 		expect(approvalOptions).toHaveLength(0);
 	});
 
+	it("still asks for a dangerous segment under the sandbox-wide bash allow", async () => {
+		const approvalOptions: string[][] = [];
+		const approvalTitles: string[] = [];
+		const harness = await createHarness({
+			mode: "workspace-write",
+			approvalOptions,
+			approvalTitles,
+		});
+		const toolCall = firstToolCall(harness);
+
+		const allowed = await toolCall({ toolName: "bash", input: { command: "bun test" } }, harness.ctx);
+		expect(allowed).toBeUndefined();
+		expect(approvalOptions).toHaveLength(0);
+
+		await toolCall({ toolName: "bash", input: { command: "rm -rf build" } }, harness.ctx);
+		expect(approvalOptions.length).toBeGreaterThan(0);
+		expect(approvalTitles[0]).toContain("rm -rf build");
+	});
+
 	it("blocks a segment even when a prefix approval covers it", async () => {
 		const harness = await createHarness({
 			mode: "full-access",
@@ -2581,7 +2640,27 @@ describe("permissions extension sandbox lifecycle", () => {
 		expect(notifications).toContain("Active permission mode: workspace-write");
 	});
 
-	it("notifies live when the classifier auto-approves an ask-worthy bash command", async () => {
+	it("auto-approves a shell command without consulting the classifier once it is sandboxed", async () => {
+		const notifications: string[] = [];
+		let classifyCalls = 0;
+		const harness = await createHarness({
+			mode: "auto",
+			notifications,
+			classifyPermissionRequest: async () => {
+				classifyCalls++;
+				return { decision: "allow", confidence: 0.97, rationale: "matches the requested build step" };
+			},
+		});
+		const toolCall = firstToolCall(harness);
+		const result = await toolCall(
+			{ toolName: "bash", input: { command: "some-uncommon-tool --version" } },
+			harness.ctx,
+		);
+		expect(result).toBeUndefined(); // no block result → allowed
+		expect(classifyCalls).toBe(0);
+	});
+
+	it("still asks the classifier about a shell segment that escapes the sandbox-wide allow", async () => {
 		const notifications: string[] = [];
 		const harness = await createHarness({
 			mode: "auto",
@@ -2594,10 +2673,10 @@ describe("permissions extension sandbox lifecycle", () => {
 		});
 		const toolCall = firstToolCall(harness);
 		const result = await toolCall(
-			{ toolName: "bash", input: { command: "some-uncommon-tool --version" } },
+			{ toolName: "bash", input: { command: "for f in *; do echo $f; done" } },
 			harness.ctx,
 		);
-		expect(result).toBeUndefined(); // no block result → allowed
+		expect(result).toBeUndefined(); // classifier approved it
 
 		expect(notifications).toContain("✓ Auto-approved bash (0.97): matches the requested build step");
 	});
@@ -3019,6 +3098,7 @@ describe("permissions extension sandbox lifecycle", () => {
 		let now = 0;
 		const harness = await createHarness({
 			mode: "workspace-write",
+			rules: [{ tool: "bash", action: "ask", reason: "Requires confirmation for bash" }],
 			now: () => now,
 		});
 		const userBash = harness.handlers.get("user_bash")?.[0];
@@ -3792,6 +3872,8 @@ func TestGoCache(t *testing.T) {}
 			...policy,
 			protectedResources: {
 				...DEFAULT_PROTECTED_RESOURCES,
+				readAction: "block" as const,
+				writeAction: "block" as const,
 				denyRead: ["\\.(pem|key|p12|pfx|crt|ca-bundle)$"],
 				denyWrite: ["\\.(pem|key|p12|pfx|crt|ca-bundle)$"],
 			},
@@ -3812,19 +3894,21 @@ func TestGoCache(t *testing.T) {}
 			...policy,
 			protectedResources: {
 				...DEFAULT_PROTECTED_RESOURCES,
+				readAction: "block" as const,
+				writeAction: "block" as const,
 				denyRead: ["\\.env(\\..+)?$", "(^|[/])(\\.aws[/]|\\.ssh[/]|\\.gnupg[/])"],
-				denyWrite: [GIT_METADATA_PROTECTED_RESOURCE_MATCH],
+				denyWrite: [GIT_HOOKS_PROTECTED_RESOURCE_MATCH, GIT_CONFIG_PROTECTED_RESOURCE_MATCH],
 			},
 		};
 		const compiled = compileSandboxConfig(protectedPolicy, "/repo", { enabled: true });
 		const denyRead = compiled.config.filesystem?.denyRead ?? [];
 		const denyWrite = compiled.config.filesystem?.denyWrite ?? [];
 
-		expect(denyRead).not.toContain("/repo/**/.env");
+		expect(denyRead).toContain("/repo/**/.env");
 		expect(denyRead).toContain("/repo/**/.ssh/**");
 		expect(denyRead).not.toContain("\\.env(\\..+)?$");
 		expect(denyWrite).toContain("/repo/**/.git/config");
-		expect(denyWrite).not.toContain(GIT_METADATA_PROTECTED_RESOURCE_MATCH);
+		expect(denyWrite).not.toContain(GIT_CONFIG_PROTECTED_RESOURCE_MATCH);
 	});
 
 	it("re-allows protected read exceptions inside the sandbox", () => {
@@ -3849,23 +3933,34 @@ func TestGoCache(t *testing.T) {}
 		expect(compiled.config.filesystem?.denyRead).toContain("/repo/**/.env");
 	});
 
-	it("keeps env files out of the sandbox deny while reads and writes ask", () => {
+	it("keeps protected paths out of the sandbox deny while they resolve to ask", () => {
 		const compiled = compileSandboxConfig(configModule.activePolicy({}, "default"), "/repo", { enabled: true });
 		const denyRead = compiled.config.filesystem?.denyRead ?? [];
 		const denyWrite = compiled.config.filesystem?.denyWrite ?? [];
 
+		// The sandbox cannot prompt, so ask-resolved paths are enforced by Pi's rules only.
 		expect(denyRead).not.toContain("/repo/**/.env");
-		expect(denyRead).not.toContain("/repo/**/.env.*");
-		expect(denyRead).toContain("/repo/**/.ssh/**");
-		expect(denyRead).toContain("/repo/**/*.pem");
+		expect(denyRead).not.toContain("/repo/**/.ssh/**");
 		expect(denyWrite).not.toContain("/repo/**/.env");
-		expect(denyWrite).toContain("/repo/**/*.pem");
-		expect(denyWrite).toContain("/repo/**/.git/config");
+		expect(denyWrite).not.toContain("/repo/**/.git/config");
 	});
 
-	it("restores sandbox env denials when reads and writes block", () => {
+	it("keeps protected paths out of the sandbox deny in auto mode too", () => {
+		const compiled = compileSandboxConfig(
+			configModule.activePolicy({ default: { mode: "auto" } }, "default"),
+			"/repo",
+			{
+				enabled: true,
+			},
+		);
+
+		expect(compiled.config.filesystem?.denyWrite ?? []).not.toContain("/repo/**/.env");
+		expect(compiled.config.filesystem?.denyWrite ?? []).not.toContain("/repo/**/.git/config");
+	});
+
+	it("restores sandbox denials for every protected path when reads and writes block", () => {
 		const policy = configModule.activePolicy(
-			{ protectedResources: { readAction: "block", envWriteAction: "block" } },
+			{ protectedResources: { readAction: "block", writeAction: "block" } },
 			"default",
 		);
 		const compiled = compileSandboxConfig(policy, "/repo", { enabled: true });
@@ -3874,6 +3969,8 @@ func TestGoCache(t *testing.T) {}
 
 		expect(denyRead).toContain("/repo/**/.env");
 		expect(denyWrite).toContain("/repo/**/.env");
+		expect(denyWrite).toContain("/repo/**/.git/config");
+		expect(denyWrite).toContain("/repo/**/.git/hooks/**");
 		// Templates stay readable even when secret reads are hard-blocked.
 		expect(compiled.config.filesystem?.allowRead).toContain("/repo/**/.env.example");
 	});
@@ -3883,6 +3980,7 @@ func TestGoCache(t *testing.T) {}
 			...policy,
 			protectedResources: {
 				...DEFAULT_PROTECTED_RESOURCES,
+				writeAction: "block" as const,
 				denyWrite: ["(^|[/])custom-secret(/|$)"],
 			},
 		};
@@ -3941,7 +4039,9 @@ func TestGoCache(t *testing.T) {}
 				...policy,
 				protectedResources: {
 					...DEFAULT_PROTECTED_RESOURCES,
-					denyWrite: [GIT_METADATA_PROTECTED_RESOURCE_MATCH],
+					denyWrite: [GIT_HOOKS_PROTECTED_RESOURCE_MATCH, GIT_CONFIG_PROTECTED_RESOURCE_MATCH],
+					readAction: "block" as const,
+					writeAction: "block" as const,
 				},
 			};
 			const compiled = compileSandboxConfig(protectedPolicy, subdir, { enabled: true });
@@ -3979,7 +4079,9 @@ func TestGoCache(t *testing.T) {}
 				...policy,
 				protectedResources: {
 					...DEFAULT_PROTECTED_RESOURCES,
-					denyWrite: [GIT_METADATA_PROTECTED_RESOURCE_MATCH],
+					denyWrite: [GIT_HOOKS_PROTECTED_RESOURCE_MATCH, GIT_CONFIG_PROTECTED_RESOURCE_MATCH],
+					readAction: "block" as const,
+					writeAction: "block" as const,
 				},
 			};
 			const compiled = compileSandboxConfig(protectedPolicy, worktree, { enabled: true });
@@ -4002,6 +4104,30 @@ func TestGoCache(t *testing.T) {}
 		expect(allowWrite).not.toContain(path.join(home, ".npm"));
 		expect(allowWrite).not.toContain(path.join(home, ".yarn"));
 		expect(allowWrite).not.toContain(path.join(home, ".cargo"));
+	});
+
+	it("allows regenerable user cache and state roots but not config or PATH entries", () => {
+		const compiled = compileSandboxConfig(policy, "/repo", { enabled: true, tmpDir: "/tmp/custom-pi" });
+		const allowWrite = compiled.config.filesystem?.allowWrite ?? [];
+		const home = os.homedir();
+		const expected = [
+			process.env.XDG_CACHE_HOME?.trim() || path.join(home, ".cache"),
+			process.env.XDG_DATA_HOME?.trim() || path.join(home, ".local", "share"),
+			process.env.XDG_STATE_HOME?.trim() || path.join(home, ".local", "state"),
+		];
+		for (const target of expected) expect(allowWrite).toContain(target);
+
+		expect(allowWrite).not.toContain(path.join(home, ".config"));
+		expect(allowWrite).not.toContain(path.join(home, ".local", "bin"));
+	});
+
+	it("keeps user cache and state roots read-only in plan mode", () => {
+		const planPolicy = { ...policy, mode: "plan" as const };
+		const compiled = compileSandboxConfig(planPolicy, "/repo", { enabled: true, tmpDir: "/tmp/custom-pi" });
+		const allowWrite = compiled.config.filesystem?.allowWrite ?? [];
+		const home = os.homedir();
+		expect(allowWrite).not.toContain(process.env.XDG_CACHE_HOME?.trim() || path.join(home, ".cache"));
+		expect(allowWrite).not.toContain(process.env.XDG_DATA_HOME?.trim() || path.join(home, ".local", "share"));
 	});
 
 	it("defaults sandboxed Git SSH to disabling SSH control sockets", async () => {

@@ -22,9 +22,11 @@ An ask means the user decides. "Allow once" covers that call only. The other opt
 
 ## Protected resources
 
-Some paths are protected regardless of other rules: `.env` files and key material, `.aws`/`.ssh`/`.gnupg`, Git hooks and config, shell startup files, editor directories, and the MCP config. Reads ask for confirmation by default; writes always block, except env-file writes, which also ask by default so worktree setup and `cp .env.example .env` can proceed.
+Some paths are protected regardless of other rules: `.env` files and key material, `.aws`/`.ssh`/`.gnupg`, Git hooks and config, shell startup files, developer config, the MCP config, and editor directories.
 
-While an action is `ask`, env files are not OS-denied for it. Bash prompts when a command names a literal env path (`cat .env`, `cp .env.example .env`); indirect paths such as `cat "$FILE"` are not detected. Set `readAction: "block"` or `envWriteAction: "block"` under `protectedResources` to restore a hard denial in both layers. Other protected resources keep their sandbox denies.
+Reads and writes ask by default. The human decides with a diff preview, and the auto-mode classifier never sees these calls. Writes ask rather than block because routine work needs them: `git checkout -b` and `git push -u` write `.git/config`, `pre-commit install`/`lefthook install` write `.git/hooks`, and worktree setup writes `.env`.
+
+Detection is best effort. Bash prompts only when a command names a literal env path (`cat .env`, `cp .env.example .env`); a config write that git performs itself is not attributed to this policy. While a direction is `ask`, the OS sandbox does not deny those paths, because the sandbox cannot prompt. Set `readAction` or `writeAction` to `"block"` to harden every protected path in both layers, and use `addDenyRead`/`addDenyWrite`/`unprotectRead`/`unprotectWrite` for individual patterns.
 
 Env templates (`.env.example`, `.env.sample`, `.env.template`, `.env.dist`, `.env.defaults`) are read-exempt inside the project by default. To let a project's own env file be read by the agent (for tests, dev servers, or worktree setup), add a workspace-scoped exception instead of unprotecting `.env` globally:
 
@@ -36,7 +38,11 @@ Exceptions only apply to resolved paths inside the workspace, and writes stay pr
 
 ## Sandbox
 
-When the OS sandbox is active, bash writes are limited to the workspace, the session temporary directory, and configured cache paths. The system prompt lists the effective limits. A denied write is a policy decision, not a bug: ask the user instead of retrying with another path.
+When the OS sandbox is active, it is the boundary for shell commands, so bash does not ask for confirmation per command. Segments that are dangerous regardless of the sandbox (`rm`, `sudo`, `chmod`, `git push`, `git reset --hard`, shell loops) still stop and ask. If the sandbox is unavailable, every bash command asks again.
+
+Bash writes are limited to the workspace, a session temporary directory, and regenerable user state: the platform cache directory, `~/.cache`, `~/.local/share`, `~/.local/state`, and `~/Library/Caches`. `~/.config` and `~/.local/bin` stay out on purpose. Add more with `sandbox.addAllowWrite`.
+
+A denied write is a policy decision, not a bug: ask the user instead of retrying with another path. Denials are reported as a `<sandbox_violations>` block at the end of the command output, because the OS layer cannot prompt while the command runs. Plan mode allows no writes apart from temporary state.
 
 ## Adding rules
 

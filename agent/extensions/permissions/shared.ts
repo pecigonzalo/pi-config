@@ -139,24 +139,21 @@ export interface CodemodeEffectivePolicy {
 
 export interface ProtectedResourcesSettings {
 	enabled?: boolean;
-	defaults?: boolean;
 	addDenyRead?: string[];
 	addDenyWrite?: string[];
 	unprotectRead?: string[];
 	unprotectWrite?: string[];
 	/**
 	 * What a protected read resolves to. `"ask"` (default) prompts the user, who can approve it
-	 * for the request, session, or permanently. `"block"` is a hard denial with no approval path.
-	 * Protected writes are controlled separately by `envWriteAction` and otherwise always block.
+	 * for the request, session, or permanently. `"block"` hard-denies it in both layers.
 	 */
 	readAction?: ProtectedAction;
 	/**
-	 * How writes to env files resolve. `"ask"` (default) prompts, so worktree setup and `cp
-	 * .env.example .env` can proceed after approval; the OS sandbox no longer denies these
-	 * writes. `"block"` restores a hard denial in both layers. Other protected writes always
-	 * block.
+	 * What a protected write resolves to. `"ask"` (default) prompts, so routine work such as
+	 * `git checkout -b`, `git push -u`, and `pre-commit install` can proceed after approval.
+	 * `"block"` hard-denies it in both layers.
 	 */
-	envWriteAction?: ProtectedAction;
+	writeAction?: ProtectedAction;
 	/**
 	 * Glob patterns relative to cwd that are exempt from read protection when the resolved path
 	 * stays inside the workspace. Writes stay protected, and reads of the same file name outside
@@ -195,8 +192,8 @@ export interface ResolvedProtectedResources {
 	workspaceRead: string[];
 	/** How protected reads resolve. Defaults to `"ask"`. */
 	readAction: ProtectedAction;
-	/** How env-file writes resolve. Defaults to `"ask"`; other protected writes always block. */
-	envWriteAction: ProtectedAction;
+	/** How protected writes resolve. Defaults to `"ask"`. */
+	writeAction: ProtectedAction;
 }
 
 export interface ApprovalsSettings {

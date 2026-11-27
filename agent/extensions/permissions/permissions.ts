@@ -107,13 +107,14 @@
  * protected. Env templates (.env.example, .env.sample, .env.template, .env.dist,
  * .env.defaults) are read-exempt by default and need no configuration.
  *
- * Protected reads resolve to `"ask"` by default, so a human can approve the file for the
- * request, session, or permanently. Env-file writes also ask by default, so worktree setup and
- * `cp .env.example .env` can proceed. While an action is `ask`, the OS sandbox does not deny env
- * files for it either, and bash prompts when a command names a literal env path (dynamic paths
- * are not detected). Set `protectedResources.readAction` or `envWriteAction` to `"block"` to
- * restore a hard denial in both layers. Other protected reads and writes keep their sandbox
- * denies.
+ * Protected reads and writes resolve to `"ask"` by default, so a human can approve the file for
+ * the request, session, or permanently. That keeps routine work possible: worktree setup and
+ * `cp .env.example .env`, `git checkout -b`/`push -u` (git writes its own config), and
+ * `pre-commit install`/`lefthook install` (they write hooks). While a direction is `ask`, the OS
+ * sandbox does not deny those paths, and bash prompts when a command names a literal env path
+ * (dynamic paths are not detected). Set `protectedResources.readAction` or `writeAction` to
+ * `"block"` to harden every protected path in both layers, and `unprotectRead`/`unprotectWrite`
+ * to drop individual patterns.
  *
  * Auto mode ("mode": "auto"):
  *   NOT enabled by default — the default mode is "workspace-write". Switch
@@ -1787,6 +1788,20 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 						? "Complex shell command: split it into separate calls, or move the loop into a script file"
 						: undefined;
 				if (note) {
+					// `auto` keeps its classifier for the segments that escape the sandbox-wide allow.
+					if (
+						await maybeAutoApprove(
+							"bash",
+							input,
+							rule,
+							unapprovedSegment ?? command,
+							policy.mode,
+							ctx,
+							unapprovedParsed,
+						)
+					) {
+						return ALLOW_PERMISSION;
+					}
 					return askPermission("bash", input, note, projectRoot, ctx, unapprovedSegment, unapprovedParsed);
 				}
 			}
@@ -2354,7 +2369,7 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 					if (protectedResources.denyRead.length > 4)
 						lines.push(`  ${theme.fg("dim", `  ... ${protectedResources.denyRead.length - 4} more`)}`);
 					lines.push(
-						`  ${theme.fg("muted", "Protected write:")}${theme.fg("warning", ` ${protectedResources.denyWrite.length}`)}${theme.fg("dim", protectedResources.envWriteAction === "ask" ? " (env ask)" : "")}`,
+						`  ${theme.fg("muted", "Protected write:")}${theme.fg("warning", ` ${protectedResources.denyWrite.length}`)}${theme.fg("dim", ` (${protectedResources.writeAction})`)}`,
 					);
 					for (const pattern of protectedResources.denyWrite.slice(0, 4))
 						lines.push(`  ${theme.fg("dim", "  ↳ ")}${theme.fg("dim", pattern)}`);
@@ -2366,7 +2381,7 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 						);
 					}
 					const pr = config.protectedResources ?? {};
-					const builtinsState = (pr.enabled ?? true) ? ((pr.defaults ?? true) ? "on" : "off") : "disabled";
+					const builtinsState = (pr.enabled ?? true) ? "on" : "disabled";
 					lines.push(
 						`  ${theme.fg("muted", "Protected built-ins:")}${theme.fg("accent", ` ${builtinsState}`)}`,
 					);

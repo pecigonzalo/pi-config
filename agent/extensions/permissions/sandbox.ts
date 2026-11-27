@@ -15,11 +15,7 @@ import {
 	dedupeStrings,
 } from "./shared";
 import { resolveToken, ruleMatch } from "./matching";
-import {
-	getProtectedResourceSandboxDenySpec,
-	isEnvFilesProtectedMatch,
-	type ProtectedResourceAccess,
-} from "./protected-resources";
+import { getProtectedResourceSandboxDenySpec, type ProtectedResourceAccess } from "./protected-resources";
 
 /**
  * Capture the real system tmpdir before sandbox overrides $TMPDIR.
@@ -146,12 +142,37 @@ function getGlobalGoDownloadProxy(): string | undefined {
 	return pathToFileURL(downloadCache).href;
 }
 
-function getPlatformCacheWritePaths(): string[] {
+/**
+ * Regenerable per-user state that tools expect to write to. Opening these roots is what keeps
+ * package managers and caches working without adding one entry per tool. User configuration
+ * (`~/.config`) and anything executable on PATH (`~/.local/bin`) stay out on purpose.
+ */
+function getUserStateWritePaths(): string[] {
+	const home = os.homedir();
+	const candidates = [
+		path.join(home, ".cache"),
+		path.join(home, ".local", "share"),
+		path.join(home, ".local", "state"),
+		// An XDG override is honoured too, but the home defaults stay allowed: tools that ignore
+		// the variable write there, and the sandbox already redirects some of them to its tmpdir.
+		process.env.XDG_CACHE_HOME,
+		process.env.XDG_DATA_HOME,
+		process.env.XDG_STATE_HOME,
+	].filter((value): value is string => typeof value === "string" && path.isAbsolute(value));
+	return dedupeStrings(candidates.flatMap(existingPathAliases));
+}
+
+function getPlatformCacheWritePaths(mode: PermissionMode): string[] {
 	const darwinCacheDir = getDarwinUserCacheDir();
+	// Plan mode stays read-only apart from temporary state, so only the platform tmp cache is
+	// allowed there. The user's own cache and state roots follow the workspace-write modes.
+	if (baseRestrictionMode(mode) === "plan") {
+		return dedupeStrings(darwinCacheDir ? existingPathAliases(darwinCacheDir) : []);
+	}
 	const darwinLibraryCacheDir =
 		process.platform === "darwin" ? path.join(os.homedir(), "Library", "Caches") : undefined;
 	return dedupeStrings(
-		[darwinCacheDir, darwinLibraryCacheDir]
+		[darwinCacheDir, darwinLibraryCacheDir, ...getUserStateWritePaths()]
 			.filter((value): value is string => value !== undefined)
 			.flatMap(existingPathAliases),
 	);
@@ -290,8 +311,8 @@ function getProtectedSandboxDenyPaths(
 		}
 
 		paths.push(...resolveSandboxPathTokens([...spec.globs], cwd));
-		if (access === "write" && spec.includeGitMetadataPaths) {
-			paths.push(...getProtectedGitDenyWritePaths(cwd));
+		if (spec.gitMetadata) {
+			paths.push(...getProtectedGitDenyWritePaths(cwd, spec.gitMetadata));
 		}
 	}
 
@@ -360,13 +381,13 @@ function getGitMetadataWritePaths(cwd: string): string[] {
 	]);
 }
 
-function getProtectedGitDenyWritePaths(cwd: string): string[] {
+function getProtectedGitDenyWritePaths(cwd: string, kind: "hooks" | "config"): string[] {
 	return dedupeStrings(
-		getGitMetadataWritePaths(cwd).flatMap((metadataPath) => [
-			path.join(metadataPath, "hooks"),
-			path.join(metadataPath, "hooks", "**"),
-			path.join(metadataPath, "config"),
-		]),
+		getGitMetadataWritePaths(cwd).flatMap((metadataPath) =>
+			kind === "hooks"
+				? [path.join(metadataPath, "hooks"), path.join(metadataPath, "hooks", "**")]
+				: [path.join(metadataPath, "config")],
+		),
 	);
 }
 
@@ -516,10 +537,10 @@ function getSandboxModeDefault(policy: EffectivePolicy, cwd: string): SandboxMod
 	return modeDefaults[baseRestrictionMode(policy.mode)];
 }
 
-function withoutSoftEnvPatterns(patterns: string[], action: ProtectedAction): string[] {
-	// The sandbox can only enforce a hard deny. Ask-resolved env files rely on Pi's tool rules and
-	// the bash permission policy, so their sandbox denial is dropped for that action.
-	return action === "ask" ? patterns.filter((pattern) => !isEnvFilesProtectedMatch(pattern)) : patterns;
+function activeProtectedPatterns(patterns: string[], action: ProtectedAction): string[] {
+	// The sandbox can only enforce a hard deny. While a direction resolves to "ask", Pi's tool
+	// rules and bash policy own every protected path, so nothing is OS-denied for it.
+	return action === "block" ? patterns : [];
 }
 
 function compileSandboxFilesystemConfig(
@@ -530,7 +551,7 @@ function compileSandboxFilesystemConfig(
 	modeDefault: SandboxModeDefault,
 ): { filesystem: NonNullable<SandboxRuntimeConfigLike["filesystem"]>; warnings: string[] } {
 	const compatWritePaths = (overrides?.compatWritePaths ?? true) ? getCompatWritePaths() : [];
-	const platformCachePaths = getPlatformCacheWritePaths();
+	const platformCachePaths = getPlatformCacheWritePaths(policy.mode);
 	const goWritePaths = configuredGoWritePaths(cwd, overrides);
 	const dockerBuildxWritePaths = policy.mode === "plan" ? [] : getDockerBuildxWritePaths(cwd, overrides);
 	const effectiveTmpDirWritePaths = existingPathAliases(effectiveTmpDir);
@@ -553,12 +574,12 @@ function compileSandboxFilesystemConfig(
 		...effectiveTmpDirWritePaths,
 	]);
 	const protectedDenyRead = getProtectedSandboxDenyPaths(
-		withoutSoftEnvPatterns(policy.protectedResources.denyRead, policy.protectedResources.readAction),
+		activeProtectedPatterns(policy.protectedResources.denyRead, policy.protectedResources.readAction),
 		"read",
 		cwd,
 	);
 	const protectedDenyWrite = getProtectedSandboxDenyPaths(
-		withoutSoftEnvPatterns(policy.protectedResources.denyWrite, policy.protectedResources.envWriteAction),
+		activeProtectedPatterns(policy.protectedResources.denyWrite, policy.protectedResources.writeAction),
 		"write",
 		cwd,
 	);
@@ -870,6 +891,40 @@ function killSandboxedChild(child: ReturnType<typeof spawn>) {
 	}
 }
 
+const SANDBOX_DENIAL_PATTERN = /\b(operation not permitted|permission denied|read-only file system)\b/i;
+const SANDBOX_DENIAL_NOTE_MAX_LINES = 5;
+const SANDBOX_DENIAL_CAPTURE_LIMIT = 64 * 1024;
+
+/**
+ * Lines from command output that look like an OS-level sandbox denial. The OS layer cannot ask
+ * for approval, so the only signal it can give is `EPERM` inside some tool's error text. Naming
+ * the lines here is what turns "could not write config file" into something the agent can reason
+ * about instead of retrying blindly.
+ */
+export function collectSandboxDenialLines(output: string): string[] {
+	const lines: string[] = [];
+	for (const raw of output.split(/\r?\n/)) {
+		const line = raw.trim();
+		if (!line || !SANDBOX_DENIAL_PATTERN.test(line)) continue;
+		if (lines.includes(line)) continue;
+		lines.push(line);
+		if (lines.length >= SANDBOX_DENIAL_NOTE_MAX_LINES) break;
+	}
+	return lines;
+}
+
+function formatSandboxDenialNote(lines: string[]): string {
+	return [
+		"",
+		"<sandbox_violations>",
+		"The sandbox denied an operation in this command:",
+		...lines.map((line) => `- ${line}`),
+		"Allow the path or run the command outside the sandbox instead of retrying it unchanged.",
+		"</sandbox_violations>",
+		"",
+	].join("\n");
+}
+
 export async function runSandboxedCommand(
 	sandboxManager: SandboxManagerLike,
 	{
@@ -919,6 +974,7 @@ export async function runSandboxedCommand(
 		onSpawn?.(child);
 
 		let timedOut = false;
+		let capturedStderr = "";
 		let timeoutHandle: NodeJS.Timeout | undefined;
 
 		if (timeout !== undefined && timeout > 0) {
@@ -933,6 +989,9 @@ export async function runSandboxedCommand(
 			onData?.(chunk);
 		});
 		child.stderr?.on("data", (chunk) => {
+			if (capturedStderr.length < SANDBOX_DENIAL_CAPTURE_LIMIT) {
+				capturedStderr += chunk.toString("utf8").slice(0, SANDBOX_DENIAL_CAPTURE_LIMIT - capturedStderr.length);
+			}
 			onStderrData?.(chunk);
 			onData?.(chunk);
 		});
@@ -951,7 +1010,15 @@ export async function runSandboxedCommand(
 
 			if (signal?.aborted) reject(new Error("aborted"));
 			else if (timedOut) reject(new Error(`timeout:${timeout}`));
-			else resolve({ exitCode: code });
+			else {
+				const denialLines = collectSandboxDenialLines(capturedStderr);
+				if (denialLines.length > 0) {
+					const note = Buffer.from(formatSandboxDenialNote(denialLines));
+					if (onData) onData(note);
+					else onStderrData?.(note);
+				}
+				resolve({ exitCode: code });
+			}
 		});
 	});
 }

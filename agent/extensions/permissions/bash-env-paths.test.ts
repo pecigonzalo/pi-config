@@ -55,7 +55,7 @@ describe("bash env path detection", () => {
 			expect(await detect("cat .env", cwd, workspaceRead)).toBeUndefined();
 
 			const blocked = resolveProtectedResources({
-				protectedResources: { readAction: "block", envWriteAction: "block" },
+				protectedResources: { readAction: "block", writeAction: "block" },
 			});
 			expect((await detect("cat .env", cwd, blocked))?.action).toBe("block");
 			expect((await detect("echo A=1 > .env", cwd, blocked))?.action).toBe("block");
