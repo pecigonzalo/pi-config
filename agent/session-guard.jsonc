@@ -1,0 +1,11 @@
+{
+  // Global settings for agent/extensions/session-guard.
+  // Project-local overrides live in <cwd>/.pi/session-guard.jsonc and are only
+  // honored for trusted projects.
+  "confirmNewSession": true,
+  "confirmSwitchSession": true,
+  "confirmFork": false,
+  "dirtyRepo": "warn",
+  "restoreCodeOnFork": "ask",
+  "restoreCodeOnTree": "ask",
+}

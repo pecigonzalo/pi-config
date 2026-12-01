@@ -234,14 +234,6 @@
     // Restrict structured filesystem tools (read/write/edit/grep/find/ls) to the current project.
     // Explicit "allow" rules take precedence over this. Bash is not covered here.
     "externalPath": "ask",
-    "sessionGuard": {
-      "confirmNewSession": true,
-      "confirmSwitchSession": true,
-      "confirmFork": false,
-      "dirtyRepo": "warn",
-      "restoreCodeOnFork": "ask",
-      "restoreCodeOnTree": "ask",
-    },
   },
   "protectedResources": {
     "unprotectWrite": ["(^|[/])\\.mcp\\.json$"],
