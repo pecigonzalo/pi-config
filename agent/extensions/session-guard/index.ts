@@ -11,6 +11,9 @@
  * Checkpoints are captured when a turn starts, anchored to the last session entry that
  * existed at that moment. Resolving a target entry walks back to the nearest anchor, so
  * one record per turn covers every entry inside it, and identical git states are skipped.
+ *
+ * The state after the final turn of a session is the current state, so it is not
+ * checkpointed separately.
  */
 
 import type { ExtensionAPI, ExtensionContext, SessionMessageEntry } from "@earendil-works/pi-coding-agent";
@@ -29,7 +32,7 @@ import {
 	loadSettings,
 	shouldCaptureCheckpoints,
 } from "./config";
-import { restoreCheckpoint } from "./restore";
+import { hasLocalChanges, restoreCheckpoint } from "./restore";
 
 function isNoSessionInvocation(): boolean {
 	return process.argv.includes("--no-session");
@@ -83,7 +86,7 @@ function describeSource(resolution: ResolvedCheckpoint): string {
 	return `the nearest earlier checkpoint (${resolution.checkpoint.entryId.slice(0, 8)})`;
 }
 
-async function maybeRestoreCode(
+export async function maybeRestoreCode(
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,
 	index: CheckpointIndex,
@@ -101,7 +104,7 @@ async function maybeRestoreCode(
 		return undefined;
 	}
 
-	const trackedOnly = resolution.checkpoint.kind === "stash" ? "\nOnly tracked-file state was saved." : "";
+	const trackedOnly = resolution.checkpoint.kind === "stash" ? "\nUntracked files are not part of a checkpoint." : "";
 
 	if (mode === "ask") {
 		if (!ctx.hasUI) return undefined;
@@ -110,6 +113,18 @@ async function maybeRestoreCode(
 			["No, keep current code", "Yes, restore code"],
 		);
 		if (choice !== "Yes, restore code") return undefined;
+	}
+
+	// Headless runs cannot ask, and a silent restore would move the working tree into a
+	// stash the user never sees. Refuse instead of guessing, matching the old behavior.
+	if (mode === "auto" && !ctx.hasUI) {
+		const dirty = await hasLocalChanges(pi, ctx.cwd);
+		if (dirty) {
+			console.warn(
+				`[session-guard] Refusing ${actionLabel.toLowerCase()} code restore: the working tree has uncommitted changes.`,
+			);
+			return { cancel: true };
+		}
 	}
 
 	const result = await restoreCheckpoint(pi, ctx.cwd, resolution.checkpoint);
@@ -142,7 +157,13 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		reload(ctx);
-		await pruneCheckpointRefs(pi, ctx.cwd, ctx.sessionManager.getSessionDir(), ctx.sessionManager.getSessionId());
+		await pruneCheckpointRefs(
+			pi,
+			ctx.cwd,
+			ctx.sessionManager.getSessionDir(),
+			ctx.sessionManager.getSessionId(),
+			settings.checkpointRetentionDays,
+		);
 	});
 	pi.on("session_tree", async (_event, ctx) => reload(ctx));
 

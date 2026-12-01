@@ -32,6 +32,8 @@ export interface SessionGuardSettings {
 	restoreCodeOnFork: RestoreMode;
 	/** Restore saved code state before /tree navigation. */
 	restoreCodeOnTree: RestoreMode;
+	/** Days to keep checkpoint refs for a live session; 0 keeps them until the session is deleted. */
+	checkpointRetentionDays: number;
 }
 
 export const DEFAULT_SETTINGS: SessionGuardSettings = {
@@ -41,6 +43,7 @@ export const DEFAULT_SETTINGS: SessionGuardSettings = {
 	dirtyRepo: "off",
 	restoreCodeOnFork: "off",
 	restoreCodeOnTree: "off",
+	checkpointRetentionDays: 30,
 };
 
 const CONFIG_FILE = "session-guard.jsonc";
@@ -57,6 +60,11 @@ function pickOneOf<T extends string>(value: unknown, allowed: readonly T[], fall
 	return typeof value === "string" && (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
 }
 
+function pickDays(value: unknown, fallback: number): number {
+	if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return fallback;
+	return Math.floor(value);
+}
+
 export function parseSettings(raw: unknown): SessionGuardSettings {
 	const record = isRecord(raw) ? raw : {};
 	const defaults = DEFAULT_SETTINGS;
@@ -67,6 +75,7 @@ export function parseSettings(raw: unknown): SessionGuardSettings {
 		dirtyRepo: pickOneOf(record.dirtyRepo, ["off", "warn", "block"], defaults.dirtyRepo),
 		restoreCodeOnFork: pickOneOf(record.restoreCodeOnFork, ["off", "ask", "auto"], defaults.restoreCodeOnFork),
 		restoreCodeOnTree: pickOneOf(record.restoreCodeOnTree, ["off", "ask", "auto"], defaults.restoreCodeOnTree),
+		checkpointRetentionDays: pickDays(record.checkpointRetentionDays, defaults.checkpointRetentionDays),
 	};
 }
 

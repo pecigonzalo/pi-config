@@ -38,6 +38,15 @@ async function resolveRepoRoot(pi: ExtensionAPI, cwd: string): Promise<string | 
 	return root;
 }
 
+/** Whether the repository at `cwd` has uncommitted or untracked changes. */
+export async function hasLocalChanges(pi: ExtensionAPI, cwd: string): Promise<boolean | undefined> {
+	const repoRoot = await resolveRepoRoot(pi, cwd);
+	if (!repoRoot) return undefined;
+	const status = await pi.exec("git", ["status", "--porcelain"], { cwd: repoRoot });
+	if (status.code !== 0) return undefined;
+	return status.stdout.trim().length > 0;
+}
+
 async function validateRef(pi: ExtensionAPI, repoRoot: string, checkpoint: Checkpoint): Promise<string | undefined> {
 	const target = checkpoint.kind === "commit" ? `${checkpoint.ref}^{tree}` : `${checkpoint.ref}^{commit}`;
 	const verify = await pi.exec("git", ["rev-parse", "--verify", "--quiet", target], { cwd: repoRoot });

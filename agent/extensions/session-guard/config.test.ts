@@ -8,9 +8,9 @@ describe("session-guard settings", () => {
 	it("falls back to defaults for missing or invalid values", () => {
 		expect(parseSettings(undefined)).toEqual(DEFAULT_SETTINGS);
 		expect(parseSettings("nope")).toEqual(DEFAULT_SETTINGS);
-		expect(parseSettings({ dirtyRepo: "loud", restoreCodeOnFork: 3, confirmFork: "yes" })).toEqual(
-			DEFAULT_SETTINGS,
-		);
+		expect(
+			parseSettings({ dirtyRepo: "loud", restoreCodeOnFork: 3, confirmFork: "yes", checkpointRetentionDays: -1 }),
+		).toEqual(DEFAULT_SETTINGS);
 	});
 
 	it("keeps valid values", () => {
@@ -21,6 +21,7 @@ describe("session-guard settings", () => {
 			dirtyRepo: "block",
 			restoreCodeOnFork: "auto",
 			restoreCodeOnTree: "ask",
+			checkpointRetentionDays: 7,
 		});
 		expect(settings).toEqual({
 			confirmNewSession: true,
@@ -29,6 +30,7 @@ describe("session-guard settings", () => {
 			dirtyRepo: "block",
 			restoreCodeOnFork: "auto",
 			restoreCodeOnTree: "ask",
+			checkpointRetentionDays: 7,
 		});
 	});
 

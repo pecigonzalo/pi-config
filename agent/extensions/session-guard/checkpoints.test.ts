@@ -216,12 +216,13 @@ describe("pruneCheckpointRefs", () => {
 				const joined = args.join(" ");
 				if (joined === "rev-parse --show-toplevel") return { code: 0, stdout: "/repo\n", stderr: "" };
 				if (joined.startsWith("for-each-ref")) {
+					const now = Math.floor(Date.now() / 1000);
 					return {
 						code: 0,
 						stdout: [
-							`${CHECKPOINT_REF_PREFIX}/sess1/u1`,
-							`${CHECKPOINT_REF_PREFIX}/sess2/u2`,
-							`${CHECKPOINT_REF_PREFIX}/sess3/u3`,
+							`${CHECKPOINT_REF_PREFIX}/sess1/u1 ${now}`,
+							`${CHECKPOINT_REF_PREFIX}/sess2/u2 ${now}`,
+							`${CHECKPOINT_REF_PREFIX}/sess3/u3 ${now}`,
 							"",
 						].join("\n"),
 						stderr: "",
@@ -231,10 +232,67 @@ describe("pruneCheckpointRefs", () => {
 				return undefined;
 			});
 
-			await pruneCheckpointRefs(pi, "/cwd", sessionDir, "sess3");
+			await pruneCheckpointRefs(pi, "/cwd", sessionDir, "sess3", 0);
 
 			const deleted = calls.filter((call) => call.startsWith("git update-ref -d"));
 			expect(deleted).toEqual([`git update-ref -d ${CHECKPOINT_REF_PREFIX}/sess2/u2`]);
+		} finally {
+			fs.rmSync(sessionDir, { recursive: true, force: true });
+		}
+	});
+
+	it("drops refs older than the retention window for live sessions", async () => {
+		const sessionDir = fs.mkdtempSync(path.join(os.tmpdir(), "session-guard-refs-"));
+		fs.writeFileSync(path.join(sessionDir, "2026-01-01T00-00-00-000Z_sess1.jsonl"), "");
+
+		try {
+			const now = Math.floor(Date.now() / 1000);
+			const { pi, calls } = makePi((_command, args) => {
+				const joined = args.join(" ");
+				if (joined === "rev-parse --show-toplevel") return { code: 0, stdout: "/repo\n", stderr: "" };
+				if (joined.startsWith("for-each-ref")) {
+					return {
+						code: 0,
+						stdout: [
+							`${CHECKPOINT_REF_PREFIX}/sess1/fresh ${now}`,
+							`${CHECKPOINT_REF_PREFIX}/sess1/stale ${now - 40 * 86_400}`,
+							"",
+						].join("\n"),
+						stderr: "",
+					};
+				}
+				if (joined.startsWith("update-ref -d")) return { code: 0, stdout: "", stderr: "" };
+				return undefined;
+			});
+
+			await pruneCheckpointRefs(pi, "/cwd", sessionDir, "sess9", 30);
+
+			const deleted = calls.filter((call) => call.startsWith("git update-ref -d"));
+			expect(deleted).toEqual([`git update-ref -d ${CHECKPOINT_REF_PREFIX}/sess1/stale`]);
+		} finally {
+			fs.rmSync(sessionDir, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps live refs regardless of age when retention is zero", async () => {
+		const sessionDir = fs.mkdtempSync(path.join(os.tmpdir(), "session-guard-refs-"));
+		fs.writeFileSync(path.join(sessionDir, "2026-01-01T00-00-00-000Z_sess1.jsonl"), "");
+
+		try {
+			const old = Math.floor(Date.now() / 1000) - 400 * 86_400;
+			const { pi, calls } = makePi((_command, args) => {
+				const joined = args.join(" ");
+				if (joined === "rev-parse --show-toplevel") return { code: 0, stdout: "/repo\n", stderr: "" };
+				if (joined.startsWith("for-each-ref")) {
+					return { code: 0, stdout: `${CHECKPOINT_REF_PREFIX}/sess1/old ${old}\n`, stderr: "" };
+				}
+				if (joined.startsWith("update-ref -d")) return { code: 0, stdout: "", stderr: "" };
+				return undefined;
+			});
+
+			await pruneCheckpointRefs(pi, "/cwd", sessionDir, "sess9", 0);
+
+			expect(calls.some((call) => call.startsWith("git update-ref -d"))).toBe(false);
 		} finally {
 			fs.rmSync(sessionDir, { recursive: true, force: true });
 		}
@@ -253,7 +311,7 @@ describe("pruneCheckpointRefs", () => {
 		console.warn = () => {};
 
 		try {
-			await pruneCheckpointRefs(pi, "/cwd", "/does/not/exist", "sess1");
+			await pruneCheckpointRefs(pi, "/cwd", "/does/not/exist", "sess1", 30);
 		} finally {
 			console.warn = originalWarn;
 		}

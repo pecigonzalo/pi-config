@@ -8,4 +8,6 @@
   "dirtyRepo": "warn",
   "restoreCodeOnFork": "ask",
   "restoreCodeOnTree": "ask",
+  // Days to keep checkpoint refs for a live session; 0 keeps them until the session goes away.
+  "checkpointRetentionDays": 30,
 }

@@ -136,48 +136,72 @@ async function pinCheckpointRef(
 }
 
 /**
- * Delete checkpoint refs whose session no longer exists on disk. Refs for the current
- * session are always kept, and pruning is skipped when the session directory is
- * unreadable, so a broken environment can never drop live checkpoints.
+ * Delete checkpoint refs that are no longer worth keeping: refs of sessions whose file is
+ * gone, and refs older than the retention window when one is configured.
+ *
+ * Refs for the current session are always kept, and pruning is skipped when the session
+ * directory is unreadable, so a broken environment never drops live checkpoints.
+ *
+ * Age comes from the commit date, which is exact for stash commits. A clean-tree
+ * checkpoint points at HEAD, so a stale HEAD makes its ref look stale too; dropping it
+ * loses nothing, because HEAD keeps that object reachable either way.
  */
 export async function pruneCheckpointRefs(
 	pi: ExtensionAPI,
 	cwd: string,
 	sessionDir: string,
 	keepSessionId: string,
+	retentionDays: number,
 ): Promise<void> {
 	try {
 		const repoRoot = await resolveRepoRoot(pi, cwd);
 		if (!repoRoot) return;
 
-		const listed = await pi.exec("git", ["for-each-ref", "--format=%(refname)", `${CHECKPOINT_REF_PREFIX}/`], {
-			cwd: repoRoot,
-		});
+		const listed = await pi.exec(
+			"git",
+			["for-each-ref", "--format=%(refname) %(committerdate:unix)", `${CHECKPOINT_REF_PREFIX}/`],
+			{ cwd: repoRoot },
+		);
 		if (listed.code !== 0) return;
 
 		const refs = listed.stdout
 			.split("\n")
 			.map((line) => line.trim())
-			.filter((line) => line.length > 0);
+			.filter((line) => line.length > 0)
+			.map((line) => {
+				const [refname = "", epoch] = line.split(" ");
+				return { refname, epoch: Number(epoch) };
+			})
+			.filter((ref) => ref.refname.startsWith(`${CHECKPOINT_REF_PREFIX}/`));
 		if (refs.length === 0) return;
 
 		const sessionFiles = fs.readdirSync(sessionDir);
-		const liveSessions = new Set([keepSessionId]);
+		const cutoff = retentionDays > 0 ? Date.now() / 1000 - retentionDays * 86_400 : undefined;
+		const liveSessions = new Set<string>();
+
+		const sessionExists = (sessionId: string): boolean => {
+			if (sessionId === keepSessionId) return true;
+			if (liveSessions.has(sessionId)) return true;
+			if (!sessionFiles.some((name) => name.includes(sessionId))) return false;
+			liveSessions.add(sessionId);
+			return true;
+		};
+
 		const stale: string[] = [];
 
-		for (const ref of refs) {
-			const sessionId = ref.slice(CHECKPOINT_REF_PREFIX.length + 1).split("/")[0];
+		for (const { refname, epoch } of refs) {
+			const sessionId = refname.slice(CHECKPOINT_REF_PREFIX.length + 1).split("/")[0];
 			if (!sessionId) continue;
-			if (liveSessions.has(sessionId)) continue;
-			if (sessionFiles.some((name) => name.includes(sessionId))) {
-				liveSessions.add(sessionId);
+			if (!sessionExists(sessionId)) {
+				stale.push(refname);
 				continue;
 			}
-			stale.push(ref);
+			if (sessionId === keepSessionId) continue;
+			if (cutoff !== undefined && Number.isFinite(epoch) && epoch < cutoff) stale.push(refname);
 		}
 
-		for (const ref of stale) {
-			await pi.exec("git", ["update-ref", "-d", ref], { cwd: repoRoot });
+		for (const refname of stale) {
+			await pi.exec("git", ["update-ref", "-d", refname], { cwd: repoRoot });
 		}
 	} catch (error) {
 		console.warn(`[session-guard] Checkpoint ref pruning skipped: ${errorMessage(error)}`);
