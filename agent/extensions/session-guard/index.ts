@@ -19,6 +19,7 @@ import {
 	type ResolvedCheckpoint,
 	captureCheckpoint,
 	indexCheckpoints,
+	pruneCheckpointRefs,
 	resolveCheckpoint,
 } from "./checkpoints";
 import {
@@ -139,7 +140,10 @@ export default function (pi: ExtensionAPI) {
 	const canCapture = (ctx: ExtensionContext): boolean =>
 		shouldCaptureCheckpoints(settings) && !isNoSessionInvocation() && !!ctx.sessionManager.getSessionFile();
 
-	pi.on("session_start", async (_event, ctx) => reload(ctx));
+	pi.on("session_start", async (_event, ctx) => {
+		reload(ctx);
+		await pruneCheckpointRefs(pi, ctx.cwd, ctx.sessionManager.getSessionDir(), ctx.sessionManager.getSessionId());
+	});
 	pi.on("session_tree", async (_event, ctx) => reload(ctx));
 
 	pi.on("turn_start", async (_event, ctx) => {

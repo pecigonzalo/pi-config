@@ -11,6 +11,7 @@
  * of a checkpoint.
  */
 
+import * as fs from "node:fs";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 
 export type CheckpointKind = "commit" | "stash";
@@ -37,6 +38,9 @@ export interface ResolvedCheckpoint {
 }
 
 export const CHECKPOINT_ENTRY_TYPE = "session-guard-checkpoint";
+
+/** Refs keep checkpoint objects alive through `git gc` and can be pruned by session. */
+export const CHECKPOINT_REF_PREFIX = "refs/pi/checkpoints";
 
 const CHECKPOINT_MESSAGE_PREFIX = "pi-session-guard";
 
@@ -107,6 +111,79 @@ async function resolveRepoRoot(pi: ExtensionAPI, cwd: string): Promise<string | 
 	return root;
 }
 
+function checkpointRefName(sessionId: string, entryId: string): string | undefined {
+	if (!/^[A-Za-z0-9._-]+$/.test(sessionId) || !/^[A-Za-z0-9._-]+$/.test(entryId)) return undefined;
+	return `${CHECKPOINT_REF_PREFIX}/${sessionId}/${entryId}`;
+}
+
+async function pinCheckpointRef(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	sessionId: string,
+	checkpoint: Checkpoint,
+): Promise<void> {
+	const refName = checkpointRefName(sessionId, checkpoint.entryId);
+	if (!refName) return;
+
+	try {
+		const result = await pi.exec("git", ["update-ref", refName, checkpoint.ref], { cwd: repoRoot });
+		if (result.code !== 0) {
+			console.warn(`[session-guard] Could not pin checkpoint ref: ${result.stderr.trim()}`);
+		}
+	} catch (error) {
+		console.warn(`[session-guard] Could not pin checkpoint ref: ${errorMessage(error)}`);
+	}
+}
+
+/**
+ * Delete checkpoint refs whose session no longer exists on disk. Refs for the current
+ * session are always kept, and pruning is skipped when the session directory is
+ * unreadable, so a broken environment can never drop live checkpoints.
+ */
+export async function pruneCheckpointRefs(
+	pi: ExtensionAPI,
+	cwd: string,
+	sessionDir: string,
+	keepSessionId: string,
+): Promise<void> {
+	try {
+		const repoRoot = await resolveRepoRoot(pi, cwd);
+		if (!repoRoot) return;
+
+		const listed = await pi.exec("git", ["for-each-ref", "--format=%(refname)", `${CHECKPOINT_REF_PREFIX}/`], {
+			cwd: repoRoot,
+		});
+		if (listed.code !== 0) return;
+
+		const refs = listed.stdout
+			.split("\n")
+			.map((line) => line.trim())
+			.filter((line) => line.length > 0);
+		if (refs.length === 0) return;
+
+		const sessionFiles = fs.readdirSync(sessionDir);
+		const liveSessions = new Set([keepSessionId]);
+		const stale: string[] = [];
+
+		for (const ref of refs) {
+			const sessionId = ref.slice(CHECKPOINT_REF_PREFIX.length + 1).split("/")[0];
+			if (!sessionId) continue;
+			if (liveSessions.has(sessionId)) continue;
+			if (sessionFiles.some((name) => name.includes(sessionId))) {
+				liveSessions.add(sessionId);
+				continue;
+			}
+			stale.push(ref);
+		}
+
+		for (const ref of stale) {
+			await pi.exec("git", ["update-ref", "-d", ref], { cwd: repoRoot });
+		}
+	} catch (error) {
+		console.warn(`[session-guard] Checkpoint ref pruning skipped: ${errorMessage(error)}`);
+	}
+}
+
 export interface CreatedCheckpoint {
 	checkpoint: Checkpoint;
 	repoRoot: string;
@@ -175,6 +252,7 @@ export async function captureCheckpoint(
 		// belongs to the old runtime, so drop it instead of writing through a stale ctx.
 		if (ctx.sessionManager.getSessionFile() !== sessionFile) return undefined;
 
+		await pinCheckpointRef(pi, created.repoRoot, ctx.sessionManager.getSessionId(), created.checkpoint);
 		pi.appendEntry(CHECKPOINT_ENTRY_TYPE, created.checkpoint);
 		index.byEntry.set(created.checkpoint.entryId, created.checkpoint);
 		index.last = created.checkpoint;

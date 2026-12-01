@@ -1,12 +1,17 @@
 import { describe, expect, it } from "bun:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import {
 	CHECKPOINT_ENTRY_TYPE,
+	CHECKPOINT_REF_PREFIX,
 	type Checkpoint,
 	captureCheckpoint,
 	createCheckpoint,
 	indexCheckpoints,
 	parseCheckpoint,
+	pruneCheckpointRefs,
 	resolveCheckpoint,
 } from "./checkpoints";
 
@@ -131,6 +136,7 @@ describe("captureCheckpoint", () => {
 			sessionManager: {
 				getSessionFile: () => state.sessionFile,
 				getLeafEntry: () => ({ id: leafId }),
+				getSessionId: () => "sess1",
 				getBranch: () => entries,
 			},
 		} as unknown as ExtensionContext;
@@ -152,6 +158,23 @@ describe("captureCheckpoint", () => {
 		expect(appended[0]?.customType).toBe(CHECKPOINT_ENTRY_TYPE);
 		expect(index.byEntry.get("u1")?.ref).toBe("headsha");
 		expect(index.last?.ref).toBe("headsha");
+	});
+
+	it("pins the checkpoint as a ref so git gc cannot drop it", async () => {
+		const { pi, calls } = makePi((command, args) => {
+			if (args.join(" ") === "update-ref refs/pi/checkpoints/sess1/u1 headsha") {
+				return { code: 0, stdout: "", stderr: "" };
+			}
+			return cleanRepo()(command, args);
+		});
+		const withAppend = {
+			exec: (pi as unknown as { exec: Responder }).exec,
+			appendEntry: () => {},
+		} as unknown as ExtensionAPI;
+
+		await captureCheckpoint(withAppend, makeCtx({ sessionFile }), indexCheckpoints([]));
+
+		expect(calls).toContain("git update-ref refs/pi/checkpoints/sess1/u1 headsha");
 	});
 
 	it("drops the checkpoint when the session is replaced mid-capture", async () => {
@@ -176,6 +199,62 @@ describe("captureCheckpoint", () => {
 
 		expect(result).toBeUndefined();
 		expect(appended).toHaveLength(0);
+	});
+});
+
+describe("pruneCheckpointRefs", () => {
+	it("drops refs for sessions that no longer exist and keeps the rest", async () => {
+		const sessionDir = fs.mkdtempSync(path.join(os.tmpdir(), "session-guard-refs-"));
+		fs.writeFileSync(path.join(sessionDir, "2026-01-01T00-00-00-000Z_sess1.jsonl"), "");
+
+		try {
+			const { pi, calls } = makePi((_command, args) => {
+				const joined = args.join(" ");
+				if (joined === "rev-parse --show-toplevel") return { code: 0, stdout: "/repo\n", stderr: "" };
+				if (joined.startsWith("for-each-ref")) {
+					return {
+						code: 0,
+						stdout: [
+							`${CHECKPOINT_REF_PREFIX}/sess1/u1`,
+							`${CHECKPOINT_REF_PREFIX}/sess2/u2`,
+							`${CHECKPOINT_REF_PREFIX}/sess3/u3`,
+							"",
+						].join("\n"),
+						stderr: "",
+					};
+				}
+				if (joined.startsWith("update-ref -d")) return { code: 0, stdout: "", stderr: "" };
+				return undefined;
+			});
+
+			await pruneCheckpointRefs(pi, "/cwd", sessionDir, "sess3");
+
+			const deleted = calls.filter((call) => call.startsWith("git update-ref -d"));
+			expect(deleted).toEqual([`git update-ref -d ${CHECKPOINT_REF_PREFIX}/sess2/u2`]);
+		} finally {
+			fs.rmSync(sessionDir, { recursive: true, force: true });
+		}
+	});
+
+	it("prunes nothing when the session directory is unreadable", async () => {
+		const { pi, calls } = makePi((_command, args) => {
+			const joined = args.join(" ");
+			if (joined === "rev-parse --show-toplevel") return { code: 0, stdout: "/repo\n", stderr: "" };
+			if (joined.startsWith("for-each-ref")) {
+				return { code: 0, stdout: `${CHECKPOINT_REF_PREFIX}/gone/u1\n`, stderr: "" };
+			}
+			return undefined;
+		});
+		const originalWarn = console.warn;
+		console.warn = () => {};
+
+		try {
+			await pruneCheckpointRefs(pi, "/cwd", "/does/not/exist", "sess1");
+		} finally {
+			console.warn = originalWarn;
+		}
+
+		expect(calls.some((call) => call.startsWith("git update-ref -d"))).toBe(false);
 	});
 });
 
