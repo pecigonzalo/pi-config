@@ -144,7 +144,10 @@ describe("captureCheckpoint", () => {
 
 	it("appends the checkpoint and updates the index", async () => {
 		const appended: Array<{ customType: string; data: unknown }> = [];
-		const { pi } = makePi(cleanRepo());
+		const { pi } = makePi((command, args) => {
+			if (args[0] === "update-ref") return { code: 0, stdout: "", stderr: "" };
+			return cleanRepo()(command, args);
+		});
 		const withAppend = {
 			exec: (pi as unknown as { exec: Responder }).exec,
 			appendEntry: (customType: string, data: unknown) => appended.push({ customType, data }),
@@ -183,13 +186,13 @@ describe("captureCheckpoint", () => {
 		const responder: Responder = (command, args) => {
 			const joined = args.join(" ");
 			if (joined === "status --porcelain") return { code: 0, stdout: " M a.ts\n", stderr: "" };
-			if (joined === "stash create pi-session-guard e1") {
+			if (joined === "stash create pi-session-guard u1") {
 				state.sessionFile = "/sessions/other.jsonl";
 				return { code: 0, stdout: "stashsha\n", stderr: "" };
 			}
 			return cleanRepo()(command, args);
 		};
-		const { pi } = makePi(responder);
+		const { pi, calls } = makePi(responder);
 		const withAppend = {
 			exec: (pi as unknown as { exec: Responder }).exec,
 			appendEntry: (_customType: string, data: unknown) => appended.push(data),
@@ -199,6 +202,7 @@ describe("captureCheckpoint", () => {
 
 		expect(result).toBeUndefined();
 		expect(appended).toHaveLength(0);
+		expect(calls).toContain("git stash create pi-session-guard u1");
 	});
 });
 
