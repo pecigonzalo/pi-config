@@ -711,13 +711,16 @@ export interface SandboxCommandExecution {
 	env?: NodeJS.ProcessEnv;
 }
 
-function sandboxCommandEnv(execution: SandboxCommandExecution): NodeJS.ProcessEnv | undefined {
-	return execution.tmpDir
-		? {
-				...(execution.env ?? {}),
-				TMPDIR: execution.tmpDir,
-			}
-		: execution.env;
+function sandboxCommandEnv(
+	execution: SandboxCommandExecution,
+	commandEnv?: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv | undefined {
+	const merged = commandEnv ? { ...commandEnv, ...(execution.env ?? {}) } : execution.env;
+	if (!execution.tmpDir) return merged;
+	return {
+		...(merged ?? {}),
+		TMPDIR: execution.tmpDir,
+	};
 }
 
 interface NormalizedWritePathPattern {
@@ -863,19 +866,22 @@ export class SandboxRuntimeAdapter {
 					timeout: options.timeout,
 					signal: options.signal,
 					onData: options.onData,
+					// Keep the caller's environment (session vars from pi's spawn context) so
+					// sandboxed commands see the same env as local ones.
+					env: options.env,
 				}),
 		};
 	}
 
 	runCommand(
 		execution: SandboxCommandExecution,
-		options: Omit<SandboxedCommandOptions, "env" | "sandboxConfig">,
+		options: Omit<SandboxedCommandOptions, "env" | "sandboxConfig"> & { env?: NodeJS.ProcessEnv },
 	): Promise<SandboxedCommandResult> {
 		return withSandboxManagerLease(this.manager, async () => {
 			await this.prepare(execution.config);
 			return runSandboxedCommand(this.manager, {
 				...options,
-				env: sandboxCommandEnv(execution),
+				env: sandboxCommandEnv(execution, options.env),
 				sandboxConfig: execution.config,
 			});
 		});
@@ -1030,16 +1036,17 @@ export function createSandboxedBashOps(
 	sandboxConfig?: SandboxRuntimeConfigLike,
 ): BashOperations {
 	return {
-		async exec(command, cwd, { onData, signal, timeout }) {
+		async exec(command, cwd, { onData, signal, timeout, env }) {
 			return runSandboxedCommand(sandboxManager, {
 				command,
 				cwd,
 				env: runtimeTmpDir
 					? {
 							...(sandboxEnv ?? {}),
+							...(env ?? {}),
 							TMPDIR: runtimeTmpDir,
 						}
-					: sandboxEnv,
+					: (env ?? sandboxEnv),
 				timeout,
 				signal,
 				onData,

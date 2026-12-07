@@ -1961,7 +1961,13 @@ describe("permissions extension sandbox lifecycle", () => {
 			cwd,
 			hasUI: options.hasUI ?? true,
 			isProjectTrusted: () => true,
-			sessionManager: { getBranch: () => options.branchEntries ?? [] },
+			model: { provider: "opencode-go", id: "deepseek-v4.1-flash" },
+			thinkingLevel: "high",
+			sessionManager: {
+				getBranch: () => options.branchEntries ?? [],
+				getSessionId: () => "test-session-id",
+				getSessionFile: () => undefined,
+			},
 			ui: {
 				setStatus: (_key: string, text: string | undefined) => {
 					statusUpdates.push(text);
@@ -2741,6 +2747,38 @@ describe("permissions extension sandbox lifecycle", () => {
 		expect(notifications).toContain(
 			"Bash sandbox: disabled by /permissions sandbox disable; bash exec mode: local",
 		);
+	});
+
+	it("exposes session environment variables to bash commands", async () => {
+		const harness = await createHarness({ mode: "full-access", sandbox: { enabled: false } });
+		const bashTool = harness.tools.get("bash");
+		if (!bashTool) throw new Error("bash tool was not registered");
+
+		const result = (await bashTool.execute(
+			"session-env-test",
+			{ command: `printf '%s|%s|%s' "$PI_SESSION_ID" "$PI_MODEL" "$PI_REASONING_LEVEL"` },
+			undefined,
+			undefined,
+			harness.ctx,
+		)) as { content: Array<{ type: string; text?: string }> };
+
+		expect(result.content.map((item) => item.text ?? "").join("")).toBe("test-session-id|deepseek-v4.1-flash|high");
+	});
+
+	it("exposes session environment variables to sandboxed bash commands", async () => {
+		const harness = await createHarness({ mode: "full-access" });
+		const bashTool = harness.tools.get("bash");
+		if (!bashTool) throw new Error("bash tool was not registered");
+
+		const result = (await bashTool.execute(
+			"sandboxed-session-env-test",
+			{ command: `printf '%s' "$PI_MODEL"` },
+			undefined,
+			undefined,
+			harness.ctx,
+		)) as { content: Array<{ type: string; text?: string }> };
+
+		expect(result.content.map((item) => item.text ?? "").join("")).toBe("deepseek-v4.1-flash");
 	});
 
 	it("runs bash rules with sandbox=false without wrapping them", async () => {

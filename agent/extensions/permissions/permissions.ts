@@ -192,7 +192,7 @@ import type {
 	UserBashEventResult,
 } from "@earendil-works/pi-coding-agent";
 import {
-	createBashTool,
+	createBashToolDefinition,
 	createLocalBashOperations,
 	getAgentDir,
 	isToolCallEventType,
@@ -385,7 +385,7 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 		default: false,
 	});
 
-	const bashToolTemplate = createBashTool(process.cwd());
+	const bashToolTemplate = createBashToolDefinition(process.cwd());
 	let sandboxRuntime: SandboxRuntimeAdapter | undefined;
 	let treeSitterReady = false;
 	type SandboxBashFallbackMode = "normal" | "ask-all-bash" | "block-all-bash";
@@ -504,20 +504,20 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 		// instead of relying only on the adapter's lease to hide interleaving.
 		executionMode: "sequential",
 		async execute(id, params, signal, onUpdate, ctx) {
-			const localBash = createBashTool(ctx.cwd);
+			const localBash = createBashToolDefinition(ctx.cwd);
 			let active = activeSandboxState();
 			if (!active || active.execution.cwd !== ctx.cwd) {
 				await initializeSandbox(ctx);
 				active = activeSandboxState();
 			}
 			if (!active || !sandboxRuntime) {
-				return localBash.execute(id, params, signal, onUpdate);
+				return localBash.execute(id, params, signal, onUpdate, ctx);
 			}
 			const lifecycleGeneration = sandboxLifecycleGeneration;
 			const bypassMatch = await sandboxBypassMatch(params.command, active.execution);
 			if (bypassMatch) {
 				notifySandboxBypass(ctx, bypassMatch);
-				return localBash.execute(id, params, signal, onUpdate);
+				return localBash.execute(id, params, signal, onUpdate, ctx);
 			}
 			const healthRuntime = sandboxRuntime;
 			const healthExecution = active.execution;
@@ -533,10 +533,10 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 							"Bash sandbox changed or became unavailable before command execution; blocked local fallback",
 						);
 					}
-					const sandboxedBash = createBashTool(ctx.cwd, {
+					const sandboxedBash = createBashToolDefinition(ctx.cwd, {
 						operations: currentRuntime.createBashOperations(currentActive.execution),
 					});
-					return sandboxedBash.execute(id, params, signal, onUpdate);
+					return sandboxedBash.execute(id, params, signal, onUpdate, ctx);
 				},
 			});
 		},
