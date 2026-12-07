@@ -1,6 +1,6 @@
 {
   "$schema": "https://pi.dev/schemas/settings.schema.json",
-  "lastChangelogVersion": "1.6.0",
+  "lastChangelogVersion": "1.8.0",
   "theme": "dracula",
   "tuiMode": "regular",
   "defaultProvider": "opencode-go",
@@ -11,11 +11,15 @@
   },
   "hideThinkingBlock": false,
   "treeFilterMode": "no-tools",
-  "defaultTools": ["+codemode"],
+  "defaultTools": [
+    "+codemode"
+  ],
   "collapseChangelog": true,
   "quietStartup": false,
   "enableSkillCommands": false,
-  "enabledModels": ["opencode-go/*"],
+  "enabledModels": [
+    "opencode-go/*"
+  ],
   "showHardwareCursor": false,
   "terminal": {
     "showTerminalProgress": true
