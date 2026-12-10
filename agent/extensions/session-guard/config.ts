@@ -17,7 +17,6 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { parseJsonc } from "./jsonc";
 
 export type DirtyRepoPolicy = "off" | "warn" | "block";
-export type RestoreMode = "off" | "ask" | "auto";
 
 export interface SessionGuardSettings {
 	/** Prompt before /new clears the current session. */
@@ -28,12 +27,6 @@ export interface SessionGuardSettings {
 	confirmFork: boolean;
 	/** What to do about uncommitted changes before switching context. */
 	dirtyRepo: DirtyRepoPolicy;
-	/** Restore saved code state before /fork or /clone. */
-	restoreCodeOnFork: RestoreMode;
-	/** Restore saved code state before /tree navigation. */
-	restoreCodeOnTree: RestoreMode;
-	/** Days to keep checkpoint refs for a live session; 0 keeps them until the session is deleted. */
-	checkpointRetentionDays: number;
 }
 
 export const DEFAULT_SETTINGS: SessionGuardSettings = {
@@ -41,9 +34,6 @@ export const DEFAULT_SETTINGS: SessionGuardSettings = {
 	confirmSwitchSession: false,
 	confirmFork: false,
 	dirtyRepo: "off",
-	restoreCodeOnFork: "off",
-	restoreCodeOnTree: "off",
-	checkpointRetentionDays: 30,
 };
 
 const CONFIG_FILE = "session-guard.jsonc";
@@ -60,11 +50,6 @@ function pickOneOf<T extends string>(value: unknown, allowed: readonly T[], fall
 	return typeof value === "string" && (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
 }
 
-function pickDays(value: unknown, fallback: number): number {
-	if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return fallback;
-	return Math.floor(value);
-}
-
 export function parseSettings(raw: unknown): SessionGuardSettings {
 	const record = isRecord(raw) ? raw : {};
 	const defaults = DEFAULT_SETTINGS;
@@ -73,9 +58,6 @@ export function parseSettings(raw: unknown): SessionGuardSettings {
 		confirmSwitchSession: pickBoolean(record.confirmSwitchSession, defaults.confirmSwitchSession),
 		confirmFork: pickBoolean(record.confirmFork, defaults.confirmFork),
 		dirtyRepo: pickOneOf(record.dirtyRepo, ["off", "warn", "block"], defaults.dirtyRepo),
-		restoreCodeOnFork: pickOneOf(record.restoreCodeOnFork, ["off", "ask", "auto"], defaults.restoreCodeOnFork),
-		restoreCodeOnTree: pickOneOf(record.restoreCodeOnTree, ["off", "ask", "auto"], defaults.restoreCodeOnTree),
-		checkpointRetentionDays: pickDays(record.checkpointRetentionDays, defaults.checkpointRetentionDays),
 	};
 }
 
@@ -93,8 +75,4 @@ export function loadSettings(cwd: string, options: { projectTrusted: boolean }):
 	const projectConfig = options.projectTrusted ? readConfigFile(path.join(cwd, ".pi", CONFIG_FILE)) : {};
 
 	return parseSettings({ ...globalConfig, ...projectConfig });
-}
-
-export function shouldCaptureCheckpoints(settings: SessionGuardSettings): boolean {
-	return settings.restoreCodeOnFork !== "off" || settings.restoreCodeOnTree !== "off";
 }
