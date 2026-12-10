@@ -1651,6 +1651,7 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 		mode: PermissionMode,
 		ctx: ExtensionContext,
 		parsedCommand?: ParsedCommand,
+		note?: string,
 	): Promise<boolean> {
 		if (mode !== "auto" || rule.autoReview === false) return false;
 		const verdict = await classifyPermissionRequest({
@@ -1659,6 +1660,7 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 			rule,
 			command,
 			parsedCommand,
+			note,
 			ctx,
 			settings: getClassifierSettings(config),
 		});
@@ -1789,6 +1791,7 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 					policy.mode,
 					ctx,
 					unapprovedParsed,
+					note,
 				))
 			) {
 				return ALLOW_PERMISSION;
@@ -1815,6 +1818,7 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 							policy.mode,
 							ctx,
 							unapprovedParsed,
+							note,
 						)
 					) {
 						return ALLOW_PERMISSION;

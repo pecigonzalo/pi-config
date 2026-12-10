@@ -39,6 +39,12 @@ export interface ClassifyPermissionRequestParams {
 	command?: string;
 	/** For bash: the parsed unapproved segment, when tree-sitter decomposition produced one. */
 	parsedCommand?: ParsedCommand;
+	/**
+	 * Human-facing explanation of why this call reached a prompt, used as the state's `rule_note` when
+	 * the rule itself carries no reason. Without it the model is asked to judge a call it has no
+	 * context for, such as a command that merely isn't on the sandbox's read-only list.
+	 */
+	note?: string;
 	ctx: ExtensionContext;
 	settings: ResolvedClassifierSettings;
 }
@@ -402,11 +408,12 @@ function classifierState(
 	rule: Rule,
 	command: string | undefined,
 	currentRequest: string,
+	note: string | undefined,
 ): Record<string, string> {
 	return {
 		tool: toolName,
 		human_instruction: currentRequest || "(no request captured)",
-		rule_note: rule.reason ?? "(none)",
+		rule_note: rule.reason ?? note ?? "(none)",
 		command: command ?? "(none)",
 		tool_input: truncate(JSON.stringify(input) ?? "", 2000),
 	};
@@ -421,9 +428,9 @@ async function classifyWithClassifierModel(
 	model: ClassifierModel<ClassifierApi>,
 	params: ClassifyPermissionRequestParams,
 ): Promise<ClassifierRun> {
-	const { toolName, input, rule, command, ctx, settings } = params;
+	const { toolName, input, rule, command, ctx, settings, note } = params;
 	const context: ClassifierContext = {
-		state: classifierState(toolName, input, rule, command, summarizeCurrentRequest(ctx)),
+		state: classifierState(toolName, input, rule, command, summarizeCurrentRequest(ctx), note),
 		questions: classifierQuestions(),
 	};
 

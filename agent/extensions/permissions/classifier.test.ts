@@ -278,6 +278,22 @@ describe("classifier model backend", () => {
 		expect(seen?.state).toHaveProperty("human_instruction");
 	});
 
+	test("falls back to the human-facing note when the rule carries no reason", async () => {
+		let seen: { state?: Record<string, string> } | undefined;
+		await classifyPermissionRequest({
+			toolName: "bash",
+			input: { command: "cmp a b" },
+			rule: { tool: "bash", action: "allow" },
+			command: "cmp a b",
+			note: "Unapproved shell segment: cmp a b",
+			ctx: fakeContext(classifierResult({ answers: safeAnswers }), true, (context) => {
+				seen = context as typeof seen;
+			}),
+			settings,
+		});
+		expect(seen?.state?.rule_note).toBe("Unapproved shell segment: cmp a b");
+	});
+
 	test("escalates when the classifier call fails", async () => {
 		const verdict = await classify(
 			fakeContext(classifierResult({ stopReason: "error", errorMessage: "typesafe returned 429" })),
