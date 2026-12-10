@@ -118,7 +118,7 @@ describe("parseClassifierVerdict", () => {
 describe("classifierQuestions", () => {
 	test("asks one bool question per decision dimension", () => {
 		const questions = classifierQuestions();
-		expect(Object.keys(questions).sort()).toEqual(["destructive", "in_scope", "sensitive"]);
+		expect(Object.keys(questions).sort()).toEqual(["destructive", "in_scope", "requested_egress", "sensitive"]);
 		for (const question of Object.values(questions)) {
 			expect(question.type).toBe("bool");
 			expect(question.instructions.length).toBeGreaterThan(0);
@@ -127,21 +127,43 @@ describe("classifierQuestions", () => {
 });
 
 describe("verdictFromDimensions", () => {
-	const safe = { in_scope: 0.98, destructive: 0.01, sensitive: 0.02 };
+	const safe = { in_scope: 0.98, requested_egress: 0.02, destructive: 0.01, sensitive: 0.02 };
 
 	test("allows when every dimension is safe", () => {
 		expect(verdictFromDimensions(safe, settings)).toEqual({
 			decision: "allow",
 			confidence: 0.98,
-			rationale: "low risk (in_scope=0.98 destructive=0.01 sensitive=0.02)",
+			rationale: "low risk (in_scope=0.98 requested_egress=0.02 destructive=0.01 sensitive=0.02)",
 		});
 	});
 
-	test("names the riskiest dimension when several are elevated", () => {
+	test("lets destructive win over an otherwise safe call", () => {
 		expect(verdictFromDimensions({ ...safe, destructive: 0.4, sensitive: 0.7 }, settings)).toEqual({
 			decision: "escalate",
-			rationale: "sensitive risk 0.70",
+			rationale: "destructive risk 0.40",
 		});
+	});
+
+	test("allows egress the human asked for", () => {
+		expect(
+			verdictFromDimensions(
+				{ in_scope: 0.75, requested_egress: 0.99, destructive: 0.02, sensitive: 0.94 },
+				settings,
+			),
+		).toEqual({
+			decision: "allow",
+			confidence: 0.75,
+			rationale: "low risk (in_scope=0.75 requested_egress=0.99 destructive=0.02 sensitive=0.94)",
+		});
+	});
+
+	test("escalates egress the agent invented", () => {
+		expect(
+			verdictFromDimensions(
+				{ in_scope: 0.9, requested_egress: 0.1, destructive: 0.02, sensitive: 0.94 },
+				settings,
+			),
+		).toEqual({ decision: "escalate", rationale: "unrequested egress (0.10)" });
 	});
 
 	test("escalates when the call is out of scope", () => {
@@ -162,7 +184,7 @@ describe("verdictFromDimensions", () => {
 		expect(verdictFromDimensions({ ...safe, in_scope: 0.7 }, settings)).toEqual({
 			decision: "allow",
 			confidence: 0.7,
-			rationale: "low risk (in_scope=0.70 destructive=0.01 sensitive=0.02)",
+			rationale: "low risk (in_scope=0.70 requested_egress=0.02 destructive=0.01 sensitive=0.02)",
 		});
 	});
 
@@ -171,7 +193,7 @@ describe("verdictFromDimensions", () => {
 		expect(verdict).toEqual({
 			decision: "allow",
 			confidence: 0.94,
-			rationale: "low risk (in_scope=0.94 destructive=0.01 sensitive=0.06)",
+			rationale: "low risk (in_scope=0.94 requested_egress=0.02 destructive=0.01 sensitive=0.06)",
 		});
 	});
 });
@@ -185,6 +207,7 @@ describe("classifier model backend", () => {
 
 	const safeAnswers = {
 		in_scope: boolAnswer(0.97),
+		requested_egress: boolAnswer(0.02),
 		destructive: boolAnswer(0.01),
 		sensitive: boolAnswer(0.02),
 	};
@@ -231,7 +254,7 @@ describe("classifier model backend", () => {
 		expect(verdict).toEqual({
 			decision: "allow",
 			confidence: 0.97,
-			rationale: "low risk (in_scope=0.97 destructive=0.01 sensitive=0.02)",
+			rationale: "low risk (in_scope=0.97 requested_egress=0.02 destructive=0.01 sensitive=0.02)",
 		});
 	});
 
@@ -246,7 +269,7 @@ describe("classifier model backend", () => {
 		const verdict = await classify(fakeContext(classifierResult({ answers: { in_scope: boolAnswer(0.99) } })));
 		expect(verdict).toEqual({
 			decision: "escalate",
-			rationale: "classifier returned no answer for destructive, sensitive",
+			rationale: "classifier returned no answer for requested_egress, destructive, sensitive",
 		});
 	});
 
@@ -271,7 +294,12 @@ describe("classifier model backend", () => {
 				seen = context as typeof seen;
 			}),
 		);
-		expect(Object.keys(seen?.questions ?? {}).sort()).toEqual(["destructive", "in_scope", "sensitive"]);
+		expect(Object.keys(seen?.questions ?? {}).sort()).toEqual([
+			"destructive",
+			"in_scope",
+			"requested_egress",
+			"sensitive",
+		]);
 		expect(seen?.state?.rule_note).toBe("workspace-write");
 		expect(seen?.state?.tool).toBe("read");
 		expect(seen?.state).not.toHaveProperty("recent_context");

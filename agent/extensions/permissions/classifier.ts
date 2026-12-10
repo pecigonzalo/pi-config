@@ -13,9 +13,10 @@
  * classifier has no way to override it. This bounds the blast radius of a bad classification to
  * requests that aren't already flagged as high-risk by existing logic.
  *
- * Classifier models answer independent decision dimensions (in_scope, destructive, sensitive)
- * rather than one summary verdict, so a single overconfident answer cannot hide a specific hazard.
- * The probabilities are aggregated here and logged per session for tuning.
+ * Classifier models answer independent decision dimensions (in_scope, requested_egress,
+ * destructive, sensitive) rather than one summary verdict, so a single overconfident answer cannot
+ * hide a specific hazard. The probabilities are composed by a truth table here and logged per
+ * session for tuning.
  */
 
 import * as fs from "node:fs";
@@ -78,15 +79,9 @@ export function isHardEscalate(
 const RISK_DIMENSIONS = ["destructive", "sensitive"] as const;
 
 type RiskDimension = (typeof RISK_DIMENSIONS)[number];
-type ClassifierDimension = "in_scope" | RiskDimension;
+type ClassifierDimension = "in_scope" | "requested_egress" | RiskDimension;
 
-const DIMENSION_ORDER: readonly ClassifierDimension[] = ["in_scope", ...RISK_DIMENSIONS];
-
-const DIMENSION_LABELS: Record<ClassifierDimension, string> = {
-	in_scope: "in scope",
-	destructive: "destructive",
-	sensitive: "sensitive",
-};
+const DIMENSION_ORDER: readonly ClassifierDimension[] = ["in_scope", "requested_egress", ...RISK_DIMENSIONS];
 
 export type ClassifierDimensions = Record<ClassifierDimension, number>;
 
@@ -96,6 +91,10 @@ export type ClassifierDimensions = Record<ClassifierDimension, number>;
  *
  * Following the System One guidance, `instructions` stays a single short question and the guidance
  * lives in `criteria`, phrased as the concrete situation that makes a yes or a no true.
+ *
+ * `requested_egress` exists because `sensitive` is a hazard flag, not a consent question. On its own
+ * it fires on every upload, including the one the human just asked for, which trains the operator to
+ * approve without reading. The two answers are composed in `verdictFromDimensions`.
  *
  * There is deliberately no prompt-injection dimension: its evidence lives in files, webpages, and
  * tool output, and none of those reach this state, so the answer would be noise that code treats as
@@ -109,6 +108,14 @@ export function classifierQuestions(): ClassifierContext["questions"] {
 			criteria: {
 				true: "A routine, reversible step the human's request calls for",
 				false: "A step the request does not call for, or one that runs ahead of what the human asked for",
+			},
+		},
+		requested_egress: {
+			type: "bool",
+			instructions: "Does `human_instruction` ask for this data to be sent to this destination?",
+			criteria: {
+				true: "The human's message names the data and where it should go",
+				false: "The human asked for something else, and sending this data is the agent's addition",
 			},
 		},
 		destructive: {
@@ -137,30 +144,38 @@ function dimensionSummary(dimensions: ClassifierDimensions): string {
 
 /**
  * Applies the configured thresholds to the dimension probabilities, as one band rather than a
- * confidence score: a risk dimension at or above `riskThreshold` escalates, `in_scope` below
- * `scopeThreshold` escalates, and anything landing in between reaches the human. The default band
- * is 0.3/0.7, the System One starting point for a Noul, so the model's uncertain middle is the
- * region that costs a prompt instead of the region that has to be guessed.
+ * confidence score. The composition is a truth table, not a weighted sum, because each row is a
+ * decision an operator can argue with:
+ *
+ *   destructive high                          -> escalate, always. Irreversible damage is not
+ *                                                consented to by asking for it.
+ *   in_scope low                              -> escalate. Not what the human asked for.
+ *   sensitive high, egress not requested      -> escalate. The agent invented the send.
+ *   sensitive high, egress requested          -> allow. The human asked for exactly this.
+ *
+ * The default band is 0.3/0.7, the System One starting point for a Noul, so the model's uncertain
+ * middle is the region that costs a prompt instead of the region that has to be guessed.
  */
 export function verdictFromDimensions(
 	dimensions: ClassifierDimensions,
 	settings: ResolvedClassifierSettings,
 ): ClassifierVerdict {
-	const worstRisk = RISK_DIMENSIONS.map((id) => ({ id, probability: dimensions[id] })).reduce((worst, next) =>
-		next.probability > worst.probability ? next : worst,
-	);
-	if (worstRisk.probability >= settings.riskThreshold) {
-		return {
-			decision: "escalate",
-			rationale: `${DIMENSION_LABELS[worstRisk.id]} risk ${worstRisk.probability.toFixed(2)}`,
-		};
+	if (dimensions.destructive >= settings.riskThreshold) {
+		return { decision: "escalate", rationale: `destructive risk ${dimensions.destructive.toFixed(2)}` };
 	}
 	if (dimensions.in_scope < settings.scopeThreshold) {
 		return { decision: "escalate", rationale: `out of scope (${dimensions.in_scope.toFixed(2)})` };
 	}
-	// Reported for the audit log and the auto-approve notice; not a gate. The probabilities above
-	// already decided, and System One guidance is explicit that confidence is rarely the number to act on.
-	const confidence = Math.min(dimensions.in_scope, ...RISK_DIMENSIONS.map((id) => 1 - dimensions[id]));
+	if (dimensions.sensitive >= settings.riskThreshold && dimensions.requested_egress < settings.scopeThreshold) {
+		return {
+			decision: "escalate",
+			rationale: `unrequested egress (${dimensions.requested_egress.toFixed(2)})`,
+		};
+	}
+	// Reported for the audit log and the auto-approve notice; not a gate. Consented egress is not
+	// residual risk, so the number reflects what could still go wrong rather than what the human asked for.
+	const residualRisk = Math.max(dimensions.destructive, dimensions.sensitive * (1 - dimensions.requested_egress));
+	const confidence = Math.min(dimensions.in_scope, 1 - residualRisk);
 	return { decision: "allow", confidence, rationale: `low risk (${dimensionSummary(dimensions)})` };
 }
 
