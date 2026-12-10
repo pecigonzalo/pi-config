@@ -1,20 +1,13 @@
 import { describe, expect, it } from "bun:test";
-import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import type { Checkpoint } from "./checkpoints";
-import { maybeRestoreCode } from "./index";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { DEFAULT_SETTINGS, type SessionGuardSettings } from "./config";
+import { checkDirtyRepo } from "./index";
 
 interface ExecResult {
 	code: number;
 	stdout: string;
 	stderr: string;
 }
-
-const checkpoint: Checkpoint = { entryId: "a1", ref: "abc123", kind: "commit", fingerprint: "f1" };
-
-const entries = [
-	{ id: "a1", parentId: null, type: "message", timestamp: "", message: { role: "user" } },
-	{ id: "b1", parentId: "a1", type: "message", timestamp: "", message: { role: "assistant" } },
-] as unknown as SessionEntry[];
 
 function makePi(respond: (args: string[]) => ExecResult | undefined): { pi: ExtensionAPI; calls: string[] } {
 	const calls: string[] = [];
@@ -27,89 +20,96 @@ function makePi(respond: (args: string[]) => ExecResult | undefined): { pi: Exte
 	return { pi: { exec } as unknown as ExtensionAPI, calls };
 }
 
-function makeCtx(hasUI: boolean): ExtensionContext {
-	return {
+function makeCtx(
+	hasUI: boolean,
+	choice = "Yes, proceed anyway",
+): {
+	ctx: ExtensionContext;
+	notifications: string[];
+	prompts: string[];
+} {
+	const notifications: string[] = [];
+	const prompts: string[] = [];
+	const ctx = {
 		cwd: "/cwd",
 		hasUI,
-		sessionManager: { getBranch: () => entries },
 		ui: {
-			notify: () => {},
-			select: async () => "Yes, restore code",
+			notify: (message: string) => notifications.push(message),
+			select: async (message: string) => {
+				prompts.push(message);
+				return choice;
+			},
 		},
 	} as unknown as ExtensionContext;
+	return { ctx, notifications, prompts };
 }
 
-function repoResponder(status: string): (args: string[]) => ExecResult | undefined {
+function statusResponder(status: string): (args: string[]) => ExecResult | undefined {
 	return (args) => {
-		const joined = args.join(" ");
-		if (joined === "rev-parse --show-toplevel") return { code: 0, stdout: "/repo\n", stderr: "" };
-		if (joined === "status --porcelain") return { code: 0, stdout: status, stderr: "" };
+		if (args.join(" ") === "status --porcelain") return { code: 0, stdout: status, stderr: "" };
 		return undefined;
 	};
 }
 
-describe("maybeRestoreCode", () => {
-	it("does nothing when the restore mode is off", async () => {
-		const { pi, calls } = makePi(() => undefined);
-		const result = await maybeRestoreCode(
-			pi,
-			makeCtx(true),
-			{ byEntry: new Map([["a1", checkpoint]]), last: checkpoint },
-			"b1",
-			"off",
-			"Fork session",
-		);
+function settings(overrides: Partial<SessionGuardSettings>): SessionGuardSettings {
+	return { ...DEFAULT_SETTINGS, ...overrides };
+}
 
-		expect(result).toBeUndefined();
+describe("checkDirtyRepo", () => {
+	it("does nothing when the policy is off", async () => {
+		const { pi, calls } = makePi(() => undefined);
+		const { ctx } = makeCtx(true);
+
+		expect(await checkDirtyRepo(pi, ctx, settings({ dirtyRepo: "off" }), "fork")).toBeUndefined();
 		expect(calls).toEqual([]);
 	});
 
-	it("refuses automatic restore in headless runs when the tree is dirty", async () => {
-		const { pi, calls } = makePi(repoResponder(" M a.ts\n"));
-		const warnings: string[] = [];
-		const originalWarn = console.warn;
-		console.warn = (...args: unknown[]) => {
-			warnings.push(args.map(String).join(" "));
-		};
+	it("ignores a clean tree and a directory outside git", async () => {
+		const clean = makePi(statusResponder(""));
+		expect(
+			await checkDirtyRepo(clean.pi, makeCtx(true).ctx, settings({ dirtyRepo: "block" }), "fork"),
+		).toBeUndefined();
 
-		let result;
-		try {
-			result = await maybeRestoreCode(
-				pi,
-				makeCtx(false),
-				{ byEntry: new Map([["a1", checkpoint]]), last: checkpoint },
-				"b1",
-				"auto",
-				"Fork session",
-			);
-		} finally {
-			console.warn = originalWarn;
-		}
-
-		expect(result).toEqual({ cancel: true });
-		expect(calls.some((call) => call.startsWith("restore"))).toBe(false);
-		expect(warnings).toHaveLength(1);
+		const outside = makePi(() => ({ code: 128, stdout: "", stderr: "not a repository" }));
+		expect(
+			await checkDirtyRepo(outside.pi, makeCtx(true).ctx, settings({ dirtyRepo: "block" }), "fork"),
+		).toBeUndefined();
 	});
 
-	it("restores automatically in headless runs when the tree is clean", async () => {
-		const { pi, calls } = makePi((args) => {
-			const joined = args.join(" ");
-			if (joined === "rev-parse --verify --quiet abc123^{tree}") return { code: 0, stdout: "t\n", stderr: "" };
-			if (joined === "status --porcelain --untracked-files=all") return { code: 0, stdout: "", stderr: "" };
-			if (joined.startsWith("restore --source=abc123")) return { code: 0, stdout: "", stderr: "" };
-			return repoResponder("")(args);
+	it("cancels on a dirty tree when the user declines", async () => {
+		const { pi } = makePi(statusResponder(" M a.ts\n M b.ts\n"));
+		const { ctx, prompts, notifications } = makeCtx(true, "No, let me commit first");
+
+		expect(await checkDirtyRepo(pi, ctx, settings({ dirtyRepo: "warn" }), "fork")).toEqual({ cancel: true });
+		expect(prompts[0]).toContain("2 uncommitted files");
+		expect(prompts[0]).toContain("Code changes are not reverted.");
+		expect(notifications).toEqual(["Commit your changes first"]);
+	});
+
+	it("proceeds on a dirty tree when the user accepts", async () => {
+		const { pi } = makePi(statusResponder(" M a.ts\n"));
+		const { ctx, prompts } = makeCtx(true, "Yes, proceed anyway");
+
+		expect(await checkDirtyRepo(pi, ctx, settings({ dirtyRepo: "warn" }), "fork")).toBeUndefined();
+		expect(prompts[0]).toContain("1 uncommitted file.");
+	});
+
+	it("blocks a dirty tree without prompting under the block policy", async () => {
+		const { pi } = makePi(statusResponder(" M a.ts\n"));
+		const { ctx, notifications, prompts } = makeCtx(true);
+
+		expect(await checkDirtyRepo(pi, ctx, settings({ dirtyRepo: "block" }), "tree navigation")).toEqual({
+			cancel: true,
 		});
+		expect(prompts).toEqual([]);
+		expect(notifications[0]).toContain("Commit or stash before tree navigation");
+	});
 
-		const result = await maybeRestoreCode(
-			pi,
-			makeCtx(false),
-			{ byEntry: new Map([["a1", checkpoint]]), last: checkpoint },
-			"b1",
-			"auto",
-			"Fork session",
-		);
+	it("cancels without a UI instead of asking", async () => {
+		const { pi } = makePi(statusResponder(" M a.ts\n"));
+		const { ctx, prompts } = makeCtx(false);
 
-		expect(result).toBeUndefined();
-		expect(calls).toContain("restore --source=abc123 --staged --worktree -- .");
+		expect(await checkDirtyRepo(pi, ctx, settings({ dirtyRepo: "warn" }), "fork")).toEqual({ cancel: true });
+		expect(prompts).toEqual([]);
 	});
 });
