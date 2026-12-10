@@ -1876,6 +1876,9 @@ describe("permissions extension sandbox lifecycle", () => {
 		blockReason?: string;
 		approvalOptions?: string[][];
 		approvalTitles?: string[];
+		editorSelection?: string | ((title: string, prefill: string) => string | undefined);
+		editorTitles?: string[];
+		editorPrefills?: string[];
 		writeApprovalFile?: () => void;
 		classifyPermissionRequest?: PermissionsExtensionDependencies["classifyPermissionRequest"];
 		branchEntries?: unknown[];
@@ -1984,6 +1987,13 @@ describe("permissions extension sandbox lifecycle", () => {
 						: options.approvalSelection;
 				},
 				input: async () => options.blockReason,
+				editor: async (title: string, prefill?: string) => {
+					options.editorTitles?.push(title);
+					options.editorPrefills?.push(prefill ?? "");
+					return typeof options.editorSelection === "function"
+						? options.editorSelection(title, prefill ?? "")
+						: options.editorSelection;
+				},
 			},
 		} as unknown as ExtensionContext;
 
@@ -2472,6 +2482,138 @@ describe("permissions extension sandbox lifecycle", () => {
 		const prefixNotification = notifications.find((message) => message.includes("bash-prefix:"));
 		expect(prefixNotification).toContain("tool-");
 		expect(prefixNotification).toContain("second-line");
+	});
+
+	it("allows an edited prefix for the rest of the session", async () => {
+		const notifications: string[] = [];
+		const approvalOptions: string[][] = [];
+		const editorTitles: string[] = [];
+		const editorPrefills: string[] = [];
+		const harness = await createHarness({
+			mode: "full-access",
+			rules: [{ tool: "bash", action: "ask" }],
+			approvalSelection: (choices) =>
+				choices.find((choice) => choice === "Edit command to allow for this session"),
+			editorSelection: "bun test *",
+			editorTitles,
+			editorPrefills,
+			approvalOptions,
+			notifications,
+			sandboxManager: {
+				initialize: async () => {},
+				reset: async () => {},
+				wrapWithSandbox: async (value: string) => value,
+			},
+		});
+
+		expect(await callTool(harness, "bash", { command: "bun test --watch" })).toBeUndefined();
+		expect(approvalOptions[0]).toContain("Edit command to allow for this session");
+		expect(approvalOptions[0]).toContain("Edit command and save it permanently");
+		expect(editorTitles[0]).toContain("Allow a Bash approval for this session");
+		expect(editorTitles[0]).toContain(`end with " *"`);
+		expect(editorPrefills[0]).toBe("bun test --watch");
+		expect(notifications).toContain("✓ Bash session rule added: bash-prefix:bun test (matches: bun test *)");
+
+		expect(await callTool(harness, "bash", { command: "bun test --coverage" })).toBeUndefined();
+		expect(approvalOptions).toHaveLength(1);
+	});
+
+	it("saves an edited exact command permanently", async () => {
+		const notifications: string[] = [];
+		const approvalOptions: string[][] = [];
+		const harness = await createHarness({
+			mode: "full-access",
+			rules: [{ tool: "bash", action: "ask" }],
+			approvalSelection: (choices) => choices.find((choice) => choice === "Edit command and save it permanently"),
+			editorSelection: "bun test --watch",
+			approvalOptions,
+			notifications,
+			sandboxManager: {
+				initialize: async () => {},
+				reset: async () => {},
+				wrapWithSandbox: async (value: string) => value,
+			},
+		});
+
+		expect(await callTool(harness, "bash", { command: "bun test --watch" })).toBeUndefined();
+		expect(notifications).toContain("✓ Bash command saved permanently: bash-exact:bun test --watch");
+
+		expect(await callTool(harness, "bash", { command: "bun test --watch" })).toBeUndefined();
+		expect(approvalOptions).toHaveLength(1);
+	});
+
+	it("allows the command once and adds no rule when the edit is cancelled", async () => {
+		const notifications: string[] = [];
+		const approvalOptions: string[][] = [];
+		const harness = await createHarness({
+			mode: "full-access",
+			rules: [{ tool: "bash", action: "ask" }],
+			approvalSelection: (choices) =>
+				choices.find((choice) => choice === "Edit command to allow for this session"),
+			editorSelection: undefined,
+			approvalOptions,
+			notifications,
+			sandboxManager: {
+				initialize: async () => {},
+				reset: async () => {},
+				wrapWithSandbox: async (value: string) => value,
+			},
+		});
+
+		expect(await callTool(harness, "bash", { command: "bun test" })).toBeUndefined();
+		expect(notifications).toContain("No Bash rule added: allowed for this call only");
+
+		await callTool(harness, "bash", { command: "bun test" });
+		expect(approvalOptions).toHaveLength(2);
+	});
+
+	it("rejects a wildcard mid-pattern and keeps the edited text for a retry", async () => {
+		const notifications: string[] = [];
+		const editorPrefills: string[] = [];
+		let attempt = 0;
+		const harness = await createHarness({
+			mode: "full-access",
+			rules: [{ tool: "bash", action: "ask" }],
+			approvalSelection: (choices) =>
+				choices.find((choice) => choice === "Edit command to allow for this session"),
+			editorSelection: (_title, prefill) => {
+				editorPrefills.push(prefill);
+				attempt++;
+				return attempt === 1 ? "bun * test" : "";
+			},
+			notifications,
+			sandboxManager: {
+				initialize: async () => {},
+				reset: async () => {},
+				wrapWithSandbox: async (value: string) => value,
+			},
+		});
+
+		expect(await callTool(harness, "bash", { command: "bun test" })).toBeUndefined();
+		expect(notifications).toContain(`⚠️  Only a trailing " *" is supported.`);
+		expect(editorPrefills).toEqual(["bun test", "bun * test"]);
+		expect(notifications).toContain("No Bash rule added: allowed for this call only");
+	});
+
+	it("warns when the edited rule does not cover the command it was created from", async () => {
+		const notifications: string[] = [];
+		const harness = await createHarness({
+			mode: "full-access",
+			rules: [{ tool: "bash", action: "ask" }],
+			approvalSelection: (choices) =>
+				choices.find((choice) => choice === "Edit command to allow for this session"),
+			editorSelection: "bun run *",
+			notifications,
+			sandboxManager: {
+				initialize: async () => {},
+				reset: async () => {},
+				wrapWithSandbox: async (value: string) => value,
+			},
+		});
+
+		expect(await callTool(harness, "bash", { command: "bun test" })).toBeUndefined();
+		expect(notifications).toContain("✓ Bash session rule added: bash-prefix:bun run (matches: bun run *)");
+		expect(notifications).toContain("⚠️  The saved rule does not match this command: bun test");
 	});
 
 	it("shows explicit truncation notices for large Bash commands and generic details", async () => {

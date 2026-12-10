@@ -236,6 +236,7 @@ import {
 } from "./approvals";
 import {
 	asPermissionToolInput,
+	bashPrefixMatchesCommand,
 	canonicalizePath,
 	canonicalizePathToken,
 	getCommandInput,
@@ -318,6 +319,32 @@ function formatPrefixOptionValue(candidate: string): string {
 	const normalized = `${candidate} *`.replace(/\s+/g, " ").replaceAll("`", "'").trim();
 	const characters = Array.from(normalized);
 	return characters.length <= 40 ? normalized : `${characters.slice(0, 39).join("")}…`;
+}
+
+type BashApprovalScope = { scopeType: "bash-exact" | "bash-prefix"; scopeValue: string };
+
+/**
+ * Parses a user-edited Bash approval pattern. A trailing ` *` scopes a reusable prefix, anything
+ * else is an exact command match. A wildcard anywhere else is rejected so a pattern cannot match
+ * more than the editor shows.
+ */
+function parseEditedBashApproval(
+	raw: string,
+): { ok: true; approval: BashApprovalScope } | { ok: false; error: string } {
+	const trimmed = raw.trim();
+	if (!trimmed) return { ok: false, error: 'Enter a command, or a prefix ending with " *".' };
+
+	if (trimmed.endsWith("*")) {
+		const scopeValue = trimmed.slice(0, -1).trim();
+		if (!scopeValue) {
+			return { ok: false, error: `"*" alone matches every command. Use a prefix such as "git *".` };
+		}
+		if (scopeValue.includes("*")) return { ok: false, error: `Only a trailing " *" is supported.` };
+		return { ok: true, approval: { scopeType: "bash-prefix", scopeValue } };
+	}
+
+	if (trimmed.includes("*")) return { ok: false, error: `Only a trailing " *" is supported.` };
+	return { ok: true, approval: { scopeType: "bash-exact", scopeValue: trimmed } };
 }
 
 function indentPermissionPreview(preview: string): string {
@@ -1224,6 +1251,78 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 		return message?.trim() || undefined;
 	}
 
+	/** Adds a Bash approval for this session, or saves it, keeping the notifications per scope kind. */
+	function saveBashApproval(
+		scopeType: BashApprovalScope["scopeType"],
+		scopeValue: string,
+		permanent: boolean,
+		projectRoot: string,
+		ctx: ExtensionContext,
+	): boolean {
+		const detail =
+			scopeType === "bash-prefix"
+				? `bash-prefix:${scopeValue} (matches: ${scopeValue} *)`
+				: `bash-exact:${scopeValue}`;
+		if (!permanent) {
+			sessionBashApprovals.push({
+				tool: "bash",
+				scopeType,
+				scopeValue,
+				projectRoot: approvalsSettings.scopeByProject ? projectRoot : undefined,
+				agentName: approvalsSettings.scopeByAgent ? agentName : undefined,
+				createdAt: Date.now(),
+			});
+			persistSessionState();
+			ctx.ui.notify(`✓ Bash session rule added: ${detail}`, "info");
+			return true;
+		}
+
+		const previousApprovals = persistentApprovals;
+		persistentApprovals = dedupeApprovals([
+			...persistentApprovals,
+			{
+				tool: "bash",
+				scopeType,
+				scopeValue,
+				projectRoot: approvalsSettings.scopeByProject ? projectRoot : undefined,
+				agentName: approvalsSettings.scopeByAgent ? agentName : undefined,
+				createdAt: Date.now(),
+			},
+		]);
+		if (!saveApprovals(ctx)) {
+			persistentApprovals = previousApprovals;
+			return false;
+		}
+		ctx.ui.notify(
+			`✓ ${scopeType === "bash-prefix" ? "Bash prefix" : "Bash command"} saved permanently: ${detail}`,
+			"info",
+		);
+		return true;
+	}
+
+	/** Opens the command in an editor so the user can widen or narrow the pattern being allowed. */
+	async function promptForEditedBashApproval(
+		ctx: ExtensionContext,
+		approvalTarget: string,
+		permanent: boolean,
+	): Promise<BashApprovalScope | undefined> {
+		const title = [
+			permanent ? "Save a Bash approval permanently" : "Allow a Bash approval for this session",
+			"",
+			`Match one exact command, or end with " *" to allow a reusable prefix.`,
+		].join("\n");
+
+		let prefill = approvalTarget;
+		while (true) {
+			const edited = await ctx.ui.editor(title, prefill);
+			if (edited === undefined || edited.trim() === "") return undefined;
+			const parsed = parseEditedBashApproval(edited);
+			if (parsed.ok) return parsed.approval;
+			ctx.ui.notify(`⚠️  ${parsed.error}`, "warning");
+			prefill = edited;
+		}
+	}
+
 	async function resolveApprovalChoice(
 		choice: string | undefined,
 		allowChoices: readonly string[],
@@ -1309,6 +1408,10 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 				prefixPermanentToValue.set(`Save \`${optionValue}\` permanently`, candidate);
 			}
 			bashLines.push("", `Profile: ${agentName}`);
+			bashLines.push(
+				"",
+				`Editing tip: an edit option opens the command so you can allow your own pattern; end it with " *" to allow a prefix.`,
+			);
 			const prefixOptionToValue = new Map([...prefixSessionToValue, ...prefixPermanentToValue]);
 			const allowExactLabel =
 				approvalTarget === command
@@ -1318,12 +1421,16 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 				approvalTarget === command
 					? "Save this exact command permanently"
 					: "Save this exact segment permanently";
+			const editSessionLabel = "Edit command to allow for this session";
+			const editPermanentLabel = "Edit command and save it permanently";
 			const allowChoices = [
 				allowOnceOption,
 				allowExactLabel,
 				saveExactLabel,
 				...prefixSessionToValue.keys(),
 				...prefixPermanentToValue.keys(),
+				editSessionLabel,
+				editPermanentLabel,
 			];
 			const options = [...allowChoices, blockAndSteerOption, blockOption];
 			const choice = await ctx.ui.select(`⚠️  Permission required\n\n${bashLines.join("\n")}`, options);
@@ -1332,76 +1439,38 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 			if (decision.action === "block") return decision;
 
 			if (choice === allowExactLabel) {
-				sessionBashApprovals.push({
-					tool: "bash",
-					scopeType: "bash-exact",
-					scopeValue: approvalTarget,
-					projectRoot: approvalsSettings.scopeByProject ? projectRoot : undefined,
-					agentName: approvalsSettings.scopeByAgent ? agentName : undefined,
-					createdAt: Date.now(),
-				});
-				persistSessionState();
-				ctx.ui.notify(`✓ Bash session rule added: bash-exact:${approvalTarget}`, "info");
+				saveBashApproval("bash-exact", approvalTarget, false, projectRoot, ctx);
 			}
 
 			if (choice === saveExactLabel) {
-				const previousApprovals = persistentApprovals;
-				persistentApprovals = dedupeApprovals([
-					...persistentApprovals,
-					{
-						tool: "bash",
-						scopeType: "bash-exact",
-						scopeValue: approvalTarget,
-						projectRoot: approvalsSettings.scopeByProject ? projectRoot : undefined,
-						agentName: approvalsSettings.scopeByAgent ? agentName : undefined,
-						createdAt: Date.now(),
-					},
-				]);
-				if (saveApprovals(ctx)) {
-					ctx.ui.notify(`✓ Bash command saved permanently: bash-exact:${approvalTarget}`, "info");
-				} else {
-					persistentApprovals = previousApprovals;
-				}
+				saveBashApproval("bash-exact", approvalTarget, true, projectRoot, ctx);
 			}
 
 			const selectedPrefix = typeof choice === "string" ? prefixOptionToValue.get(choice) : undefined;
 			if (selectedPrefix) {
-				const isPermanent = prefixPermanentToValue.has(choice as string);
-				if (isPermanent) {
-					const previousApprovals = persistentApprovals;
-					persistentApprovals = dedupeApprovals([
-						...persistentApprovals,
-						{
-							tool: "bash",
-							scopeType: "bash-prefix",
-							scopeValue: selectedPrefix,
-							projectRoot: approvalsSettings.scopeByProject ? projectRoot : undefined,
-							agentName: approvalsSettings.scopeByAgent ? agentName : undefined,
-							createdAt: Date.now(),
-						},
-					]);
-					if (saveApprovals(ctx)) {
-						ctx.ui.notify(
-							`✓ Bash prefix saved permanently: bash-prefix:${selectedPrefix} (matches: ${selectedPrefix} *)`,
-							"info",
-						);
-					} else {
-						persistentApprovals = previousApprovals;
-					}
-				} else {
-					sessionBashApprovals.push({
-						tool: "bash",
-						scopeType: "bash-prefix",
-						scopeValue: selectedPrefix,
-						projectRoot: approvalsSettings.scopeByProject ? projectRoot : undefined,
-						agentName: approvalsSettings.scopeByAgent ? agentName : undefined,
-						createdAt: Date.now(),
-					});
-					persistSessionState();
-					ctx.ui.notify(
-						`✓ Bash session rule added: bash-prefix:${selectedPrefix} (matches: ${selectedPrefix} *)`,
-						"info",
-					);
+				saveBashApproval(
+					"bash-prefix",
+					selectedPrefix,
+					prefixPermanentToValue.has(choice as string),
+					projectRoot,
+					ctx,
+				);
+			}
+
+			if (choice === editSessionLabel || choice === editPermanentLabel) {
+				const permanent = choice === editPermanentLabel;
+				const edited = await promptForEditedBashApproval(ctx, approvalTarget, permanent);
+				if (!edited) {
+					ctx.ui.notify("No Bash rule added: allowed for this call only", "info");
+					return decision;
+				}
+				saveBashApproval(edited.scopeType, edited.scopeValue, permanent, projectRoot, ctx);
+				const coversTarget =
+					edited.scopeType === "bash-prefix"
+						? bashPrefixMatchesCommand(edited.scopeValue, approvalTarget)
+						: edited.scopeValue === approvalTarget;
+				if (!coversTarget) {
+					ctx.ui.notify(`⚠️  The saved rule does not match this command: ${approvalTarget}`, "warning");
 				}
 			}
 

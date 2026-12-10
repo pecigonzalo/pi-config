@@ -20,6 +20,8 @@ A block is final for that call. Do not retry it, rephrase it, or split it into s
 
 An ask means the user decides. "Allow once" covers that call only. The other options scope the approval to the session, to the whole tool, to a path, or permanently.
 
+The Bash prompt can also edit the command being allowed: the edited text matches exactly unless it ends with ` *`, which allows that prefix. Either edit applies to the session or permanently.
+
 ## Protected resources
 
 Some paths are protected regardless of other rules: `.env` files and key material, `.aws`/`.ssh`/`.gnupg`, Git hooks and config, shell startup files, developer config, the MCP config, and editor directories.
