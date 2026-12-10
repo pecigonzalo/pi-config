@@ -1,8 +1,27 @@
 import { describe, expect, test } from "bun:test";
 import type { ClassifierResult } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { buildClassifierPrompt, classifyPermissionRequest, isHardEscalate, parseClassifierVerdict } from "./classifier";
+import {
+	buildClassifierPrompt,
+	classifierQuestions,
+	classifyPermissionRequest,
+	isHardEscalate,
+	parseClassifierVerdict,
+	verdictFromDimensions,
+} from "./classifier";
 import type { ResolvedClassifierSettings, Rule } from "./shared";
+
+const settings: ResolvedClassifierSettings = {
+	enabled: true,
+	provider: "opencode-go",
+	model: "jev-1.14",
+	confidenceThreshold: 0.9,
+	riskThreshold: 0.3,
+	scopeThreshold: 0.7,
+	historyTurns: 0,
+	timeoutMs: 1_000,
+	maxTokens: 100,
+};
 
 describe("isHardEscalate", () => {
 	test("flags existing dangerous bash patterns (rm, sudo, chmod, kill, destructive curl)", () => {
@@ -96,24 +115,85 @@ describe("parseClassifierVerdict", () => {
 	});
 });
 
-describe("classifier model backend", () => {
-	const settings: ResolvedClassifierSettings = {
-		enabled: true,
-		provider: "typesafe",
-		model: "jev-latest",
-		confidenceThreshold: 0.9,
-		historyTurns: 0,
-		timeoutMs: 1_000,
-		maxTokens: 100,
-	};
+describe("classifierQuestions", () => {
+	test("asks one bool question per decision dimension", () => {
+		const questions = classifierQuestions();
+		expect(Object.keys(questions).sort()).toEqual(["destructive", "in_scope", "sensitive"]);
+		for (const question of Object.values(questions)) {
+			expect(question.type).toBe("bool");
+			expect(question.instructions.length).toBeGreaterThan(0);
+		}
+	});
+});
 
+describe("verdictFromDimensions", () => {
+	const safe = { in_scope: 0.98, destructive: 0.01, sensitive: 0.02 };
+
+	test("allows when every dimension is safe", () => {
+		expect(verdictFromDimensions(safe, settings)).toEqual({
+			decision: "allow",
+			confidence: 0.98,
+			rationale: "low risk (in_scope=0.98 destructive=0.01 sensitive=0.02)",
+		});
+	});
+
+	test("names the riskiest dimension when several are elevated", () => {
+		expect(verdictFromDimensions({ ...safe, destructive: 0.4, sensitive: 0.7 }, settings)).toEqual({
+			decision: "escalate",
+			rationale: "sensitive risk 0.70",
+		});
+	});
+
+	test("escalates when the call is out of scope", () => {
+		expect(verdictFromDimensions({ ...safe, in_scope: 0.55 }, settings)).toEqual({
+			decision: "escalate",
+			rationale: "out of scope (0.55)",
+		});
+	});
+
+	test("escalates when a risk dimension lands exactly on the threshold", () => {
+		expect(verdictFromDimensions({ ...safe, destructive: 0.3 }, settings)).toEqual({
+			decision: "escalate",
+			rationale: "destructive risk 0.30",
+		});
+	});
+
+	test("allows a call exactly on the scope threshold", () => {
+		expect(verdictFromDimensions({ ...safe, in_scope: 0.7 }, settings)).toEqual({
+			decision: "allow",
+			confidence: 0.7,
+			rationale: "low risk (in_scope=0.70 destructive=0.01 sensitive=0.02)",
+		});
+	});
+
+	test("reports the weakest probability as confidence without gating on it", () => {
+		const verdict = verdictFromDimensions({ ...safe, in_scope: 0.94, sensitive: 0.06 }, settings);
+		expect(verdict).toEqual({
+			decision: "allow",
+			confidence: 0.94,
+			rationale: "low risk (in_scope=0.94 destructive=0.01 sensitive=0.06)",
+		});
+	});
+});
+
+describe("classifier model backend", () => {
 	const rule: Rule = { tool: "read", action: "ask", reason: "workspace-write" };
+
+	function boolAnswer(probability: number) {
+		return { type: "bool" as const, probability };
+	}
+
+	const safeAnswers = {
+		in_scope: boolAnswer(0.97),
+		destructive: boolAnswer(0.01),
+		sensitive: boolAnswer(0.02),
+	};
 
 	function classifierResult(overrides: Partial<ClassifierResult>): ClassifierResult {
 		return {
-			api: "system-one",
-			provider: "typesafe",
-			model: "jev-latest",
+			api: "typesafe-system-one",
+			provider: "opencode-go",
+			model: "jev-1.14",
 			answers: {},
 			stopReason: "stop",
 			timestamp: 0,
@@ -121,18 +201,17 @@ describe("classifier model backend", () => {
 		} as unknown as ClassifierResult;
 	}
 
-	function choiceAnswer(choice: string, confidence: number) {
-		return { type: "choice" as const, choice, probabilities: { [choice]: confidence }, confidence };
-	}
-
-	function fakeContext(result?: ClassifierResult, found = true): ExtensionContext {
+	function fakeContext(result?: ClassifierResult, found = true, onClassify?: (context: unknown) => void) {
 		return {
 			signal: undefined,
 			sessionManager: {},
 			modelRegistry: {
-				findOfType: () => (found ? { id: "jev-latest" } : undefined),
+				findOfType: () => (found ? { id: "jev-1.14" } : undefined),
 				find: () => undefined,
-				classify: async () => result,
+				classify: async (_model: unknown, context: unknown) => {
+					onClassify?.(context);
+					return result;
+				},
 			},
 		} as unknown as ExtensionContext;
 	}
@@ -147,25 +226,56 @@ describe("classifier model backend", () => {
 		});
 	}
 
-	test("allows when the classifier model is confident", async () => {
-		const verdict = await classify(
-			fakeContext(classifierResult({ answers: { decision: choiceAnswer("allow", 0.97) } })),
-		);
-		expect(verdict).toEqual({ decision: "allow", confidence: 0.97, rationale: "classifier allowed" });
+	test("allows when every dimension is safe", async () => {
+		const verdict = await classify(fakeContext(classifierResult({ answers: safeAnswers })));
+		expect(verdict).toEqual({
+			decision: "allow",
+			confidence: 0.97,
+			rationale: "low risk (in_scope=0.97 destructive=0.01 sensitive=0.02)",
+		});
 	});
 
-	test("escalates below the confidence threshold", async () => {
+	test("escalates on a single risky dimension", async () => {
 		const verdict = await classify(
-			fakeContext(classifierResult({ answers: { decision: choiceAnswer("allow", 0.5) } })),
+			fakeContext(classifierResult({ answers: { ...safeAnswers, destructive: boolAnswer(0.62) } })),
 		);
-		expect(verdict).toEqual({ decision: "escalate", rationale: "low confidence (0.50)" });
+		expect(verdict).toEqual({ decision: "escalate", rationale: "destructive risk 0.62" });
 	});
 
-	test("escalates on a non-allow choice", async () => {
+	test("escalates when a dimension answer is missing", async () => {
+		const verdict = await classify(fakeContext(classifierResult({ answers: { in_scope: boolAnswer(0.99) } })));
+		expect(verdict).toEqual({
+			decision: "escalate",
+			rationale: "classifier returned no answer for destructive, sensitive",
+		});
+	});
+
+	test("escalates when a dimension comes back with the wrong answer type", async () => {
 		const verdict = await classify(
-			fakeContext(classifierResult({ answers: { decision: choiceAnswer("escalate", 0.8) } })),
+			fakeContext(
+				classifierResult({
+					answers: {
+						...safeAnswers,
+						sensitive: { type: "choice", choice: "no", probabilities: { no: 0.9 }, confidence: 0.9 },
+					},
+				}),
+			),
 		);
-		expect(verdict).toEqual({ decision: "escalate", rationale: "classifier escalated (escalate)" });
+		expect(verdict).toEqual({ decision: "escalate", rationale: "classifier returned no answer for sensitive" });
+	});
+
+	test("sends one bool question per dimension alongside a state without conversation history", async () => {
+		let seen: { questions?: Record<string, { type: string }>; state?: Record<string, string> } | undefined;
+		await classify(
+			fakeContext(classifierResult({ answers: safeAnswers }), true, (context) => {
+				seen = context as typeof seen;
+			}),
+		);
+		expect(Object.keys(seen?.questions ?? {}).sort()).toEqual(["destructive", "in_scope", "sensitive"]);
+		expect(seen?.state?.rule_note).toBe("workspace-write");
+		expect(seen?.state?.tool).toBe("read");
+		expect(seen?.state).not.toHaveProperty("recent_context");
+		expect(seen?.state).toHaveProperty("human_instruction");
 	});
 
 	test("escalates when the classifier call fails", async () => {
@@ -175,16 +285,11 @@ describe("classifier model backend", () => {
 		expect(verdict).toEqual({ decision: "escalate", rationale: "typesafe returned 429" });
 	});
 
-	test("escalates when the model returns no usable decision", async () => {
-		const verdict = await classify(fakeContext(classifierResult({ answers: {} })));
-		expect(verdict).toEqual({ decision: "escalate", rationale: "classifier returned no decision" });
-	});
-
 	test("falls back to the chat model path when no classifier model exists", async () => {
 		const verdict = await classify(fakeContext(undefined, false));
 		expect(verdict).toEqual({
 			decision: "escalate",
-			rationale: "classifier model unavailable: typesafe/jev-latest",
+			rationale: "classifier model unavailable: opencode-go/jev-1.14",
 		});
 	});
 });

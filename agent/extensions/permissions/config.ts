@@ -483,6 +483,8 @@ const DEFAULT_CLASSIFIER_SETTINGS: ResolvedClassifierSettings = {
 	provider: "anthropic",
 	model: "claude-haiku-4-5",
 	confidenceThreshold: 0.9,
+	riskThreshold: 0.3,
+	scopeThreshold: 0.7,
 	historyTurns: 6,
 	timeoutMs: 8000,
 	maxTokens: 300,

@@ -11,7 +11,7 @@ Pi evaluates a rule-based permission policy in front of tool calls. Rules are ch
 |---|---|
 | `plan` | Read-only. Writes and edits are blocked, bash always asks. |
 | `workspace-write` | Bash asks unless a rule allows it. Paths outside the project follow `externalPath`. |
-| `auto` | Like `workspace-write`, but a classifier may auto-approve a low-risk ask instead of prompting. |
+| `auto` | Like `workspace-write`, but a decision model may auto-approve an ask that is in scope of the request and scores low on destructive and sensitive risk. Escalation names the dimension that caused it. |
 | `full-access` | No path restriction and no bash confirmation. |
 
 ## When a call is blocked or asks

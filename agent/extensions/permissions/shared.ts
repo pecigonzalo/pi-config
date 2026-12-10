@@ -95,8 +95,21 @@ export interface ClassifierSettings {
 	provider?: string;
 	/** Model id to classify with. Defaults to a small/cheap model, not the main session model. */
 	model?: string;
-	/** Minimum confidence (0-1) required to auto-allow. Below this, always escalate. */
+	/**
+	 * Minimum confidence (0-1) for a verdict from the chat fallback, which answers free-form JSON with
+	 * its own confidence. Classifier models are gated on `riskThreshold` and `scopeThreshold` instead.
+	 */
 	confidenceThreshold?: number;
+	/**
+	 * A risk dimension (destructive, sensitive) at or above this probability escalates. 0.3 is the
+	 * System One starting point for "no". Defaults to 0.3.
+	 */
+	riskThreshold?: number;
+	/**
+	 * Minimum probability that the call is in scope of the current request; below this it escalates.
+	 * 0.7 is the System One starting point for "yes". Defaults to 0.7.
+	 */
+	scopeThreshold?: number;
 	/** How many recent session entries to include as context for the classifier. */
 	historyTurns?: number;
 	/** Hard timeout for the classifier call; a timeout always escalates. */
@@ -110,6 +123,8 @@ export interface ResolvedClassifierSettings {
 	provider: string;
 	model: string;
 	confidenceThreshold: number;
+	riskThreshold: number;
+	scopeThreshold: number;
 	historyTurns: number;
 	timeoutMs: number;
 	maxTokens: number;

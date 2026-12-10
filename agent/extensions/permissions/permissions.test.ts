@@ -687,6 +687,8 @@ describe("auto mode", () => {
 		expect(settings.provider).toBe("anthropic");
 		expect(settings.model).toBe("claude-haiku-4-5");
 		expect(settings.confidenceThreshold).toBe(0.9);
+		expect(settings.riskThreshold).toBe(0.3);
+		expect(settings.scopeThreshold).toBe(0.7);
 	});
 
 	it("merges explicit classifier overrides over the defaults", () => {
@@ -695,6 +697,7 @@ describe("auto mode", () => {
 		});
 		expect(settings.model).toBe("claude-sonnet-5");
 		expect(settings.confidenceThreshold).toBe(0.5);
+		expect(settings.riskThreshold).toBe(0.3);
 		expect(settings.provider).toBe("anthropic");
 	});
 });
@@ -3260,13 +3263,47 @@ describe("permissions extension sandbox lifecycle", () => {
 		expect(wrappedCommands).toContain("printf user-bash");
 	});
 
-	it("registers agent-name and no-sandbox but not a flag another extension owns", async () => {
+	it("registers agent-name, no-sandbox, and permission-mode but not a flag another extension owns", async () => {
 		const harness = await createHarness({
 			mode: "workspace-write",
 		});
-		expect(harness.registeredFlags).toEqual(expect.arrayContaining(["agent-name", "no-sandbox"]));
+		expect(harness.registeredFlags).toEqual(
+			expect.arrayContaining(["agent-name", "no-sandbox", "permission-mode"]),
+		);
 		// Pi rejects two extensions registering the same flag; the tasks extension owns this one.
 		expect(harness.registeredFlags).not.toContain("profile-name");
+	});
+
+	it("applies --permission-mode as a session override", async () => {
+		const harness = await createHarness({
+			mode: "workspace-write",
+			flags: { "permission-mode": "auto" },
+		});
+		const last = harness.statusUpdates[harness.statusUpdates.length - 1];
+		expect(last).toContain("auto");
+		expect(last).not.toContain("workspace-write");
+	});
+
+	it("lets --permission-mode win over a mode restored from the branch", async () => {
+		const harness = await createHarness({
+			mode: "workspace-write",
+			flags: { "permission-mode": "full-access" },
+			branchEntries: [{ type: "custom", customType: "permissions-state", data: { modeOverride: "plan" } }],
+		});
+		const last = harness.statusUpdates[harness.statusUpdates.length - 1];
+		expect(last).toContain("full-access");
+	});
+
+	it("rejects an unknown --permission-mode without changing the mode", async () => {
+		const notifications: string[] = [];
+		const harness = await createHarness({
+			mode: "workspace-write",
+			flags: { "permission-mode": "yolo" },
+			notifications,
+		});
+		expect(notifications.some((message) => message.includes("Unknown --permission-mode"))).toBe(true);
+		const last = harness.statusUpdates[harness.statusUpdates.length - 1];
+		expect(last).toContain("workspace-write");
 	});
 
 	it("honors a profile-name flag registered by another extension", async () => {

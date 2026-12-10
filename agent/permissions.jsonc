@@ -341,10 +341,13 @@
     "addAllowWrite": ["~/.mcporter", "~/.pi/agent/mcp.json"],
   },
   // Classifier used to auto-review "ask" rules when a policy's mode is "auto".
-  // The stock default (anthropic/claude-haiku-4-5) has no auth configured here,
-  // so point it at the default session model from agent/settings.json.
+  // Jev is a decision model: one request returns a probability per dimension instead of prose.
   "classifier": {
     "provider": "opencode-go",
-    "model": "deepseek-v4.1-flash",
+    "model": "jev-1.14",
+    // Escalate once destructive or sensitive risk reaches this probability (0.3 is System One's "no").
+    "riskThreshold": 0.3,
+    // Escalate unless the call is at least this likely to be in scope (0.7 is System One's "yes").
+    "scopeThreshold": 0.7,
   },
 }

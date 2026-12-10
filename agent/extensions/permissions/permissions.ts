@@ -26,6 +26,11 @@
  * --profile-name is read from whichever extension owns it. Without that extension, set
  * PI_PROFILE_NAME instead.
  *
+ * --permission-mode <plan|workspace-write|auto|full-access> applies the same session-scoped
+ * override as `/permissions mode`, without editing permissions.jsonc. It wins over a mode restored
+ * from the session branch, so a scripted run can force "auto" (or force it off) regardless of how
+ * the session was last used.
+ *
  * To wire up with the task extension, set PI_AGENT_NAME and PI_PROFILE_NAME in the spawn env:
  *   proc = spawn(cmd, args, { env: { ...process.env, PI_AGENT_NAME: agent.name } })
  *
@@ -143,18 +148,23 @@
  *     "agents": { "auto-reviewer": { "mode": "auto" } },
  *     "classifier": {
  *       "enabled": true,
- *       "provider": "anthropic",
- *       "model": "claude-haiku-4-5",
+ *       "provider": "opencode-go",
+ *       "model": "jev-1.14",
  *       "confidenceThreshold": 0.9,
+ *       "riskThreshold": 0.3,
+ *       "scopeThreshold": 0.7,
  *       "historyTurns": 6,
  *       "timeoutMs": 8000
  *     }
  *   }
  *
  *   The classifier uses a classifier model when the configured provider/model pair resolves to
- *   one (for example opencode/jev-1.13-free or openrouter/typesafe/jev-1.13), and otherwise
- *   falls back to a chat completion with a JSON contract. Classifier verdicts carry no free-text
- *   rationale, so the audit log records a short synthesized one.
+ *   one (for example opencode-go/jev-1.14 or opencode/jev-1.13-free), and otherwise falls back to a
+ *   chat completion with a JSON contract. Classifier models answer one probability per decision
+ *   dimension (in_scope, destructive, sensitive) and are gated on those probabilities: a risk at or
+ *   above `riskThreshold` escalates, `in_scope` below `scopeThreshold` escalates, and the band in
+ *   between reaches the human. `confidenceThreshold` applies to the chat fallback, whose JSON verdict
+ *   carries its own confidence. The audit log records every probability for tuning.
  *
  * Annotation default ("annotations" config section):
  *   A tool that no rule classifies gets one last check against its declared tool annotations
@@ -383,6 +393,11 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 		description: "Disable bash sandboxing even if the sandbox backend is installed",
 		type: "boolean",
 		default: false,
+	});
+	pi.registerFlag("permission-mode", {
+		description: `Permission mode for this session (${PERMISSION_MODES.join("|")}); overrides config and any restored session mode`,
+		type: "string",
+		default: "",
 	});
 
 	const bashToolTemplate = createBashToolDefinition(process.cwd());
@@ -1137,6 +1152,7 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 		sandboxTmpDirEphemeral = false;
 		reload(ctx);
 		reconstructSessionState(ctx);
+		applyPermissionModeFlag(ctx);
 		treeSitterReady = await isTreeSitterAvailable();
 		if (ctx.hasUI) {
 			if (treeSitterReady) ctx.ui.notify("Shell parser active: tree-sitter", "info");
@@ -1154,6 +1170,7 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 		sandboxHealthMonitor.reset();
 		reload(ctx);
 		reconstructSessionState(ctx);
+		applyPermissionModeFlag(ctx);
 		await initializeSandbox(ctx);
 		updatePermissionStatus(ctx);
 	});
@@ -2648,6 +2665,33 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 	function configWithModeOverride(): PermissionsConfig {
 		if (modeOverride === undefined) return config;
 		return { ...config, default: { ...config.default, mode: modeOverride } };
+	}
+
+	/**
+	 * Applies `--permission-mode` as a session-scoped override, the same thing `/permissions mode`
+	 * does. Runs after session state reconstruction so the flag wins over a mode restored from the
+	 * branch, and does not persist: a later run without the flag uses the configured mode again.
+	 */
+	function applyPermissionModeFlag(ctx: ExtensionContext) {
+		const value = pi.getFlag("permission-mode");
+		if (typeof value !== "string") return;
+		const requested = value.trim();
+		if (!requested) return;
+		if (requested === "default" || requested === "clear") {
+			modeOverride = undefined;
+			return;
+		}
+		if (!PERMISSION_MODES.includes(requested as PermissionMode)) {
+			const message = `Unknown --permission-mode "${requested}". Valid modes: ${PERMISSION_MODES.join(", ")}.`;
+			if (!ctx.hasUI) throw new Error(message);
+			ctx.ui.notify(message, "error");
+			return;
+		}
+		modeOverride = requested as PermissionMode;
+		if (ctx.hasUI) {
+			const policy = activePolicy(configWithModeOverride(), agentName, profileName);
+			ctx.ui.notify(`Permission mode from --permission-mode: ${policy.mode}`, "info");
+		}
 	}
 
 	function handlePermissionsModeCommand(requestedMode: string, ctx: ExtensionContext) {
