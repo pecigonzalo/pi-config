@@ -339,6 +339,13 @@
     "allowSshAuthSock": true,
     "allowLocalBinding": true,
     "addAllowWrite": ["~/.mcporter", "~/.pi/agent/mcp.json"],
+    // Determinate Nix enables Sentry/Crashpad from /etc/nix/sentry-endpoint, and
+    // Crashpad cannot start inside Seatbelt (its launchd registration and Mach
+    // lookup are denied). An empty endpoint skips sentry_init entirely, which
+    // removes the bootstrap.cc noise the sandbox violation detector reported.
+    "env": {
+      "NIX_SENTRY_ENDPOINT": "",
+    },
   },
   // Classifier used to auto-review "ask" rules when a policy's mode is "auto".
   // Jev is a decision model: one request returns a probability per dimension instead of prose.
