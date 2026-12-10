@@ -1643,6 +1643,24 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 	// Only reached for rules that already resolved to "ask" — explicit "allow"/"block" rules and
 	// existing approvals never go through the classifier.
 
+	interface AutoApproveOutcome {
+		approved: boolean;
+		/** Why the classifier refused to auto-approve, surfaced in the prompt so the human sees it. */
+		escalatedBy?: string;
+	}
+
+	/**
+	 * Adds the classifier's finding to the human-facing note. Without this the prompt shows only the
+	 * rule that asked ("Executes Python code") and the human never learns the decision came down to one
+	 * dimension, which is the one thing the model knows and the operator does not.
+	 */
+	function withAutoModeReason(note: string | undefined, reason: string | undefined): string | undefined {
+		if (!reason) return note;
+		// A hard-escalate reason often repeats the rule's own wording; don't say it twice.
+		if (note?.includes(reason)) return note;
+		return note ? `${note} (auto mode: ${reason})` : `Auto mode: ${reason}`;
+	}
+
 	async function maybeAutoApprove(
 		toolName: PermissionToolName,
 		input: PermissionToolInput,
@@ -1652,8 +1670,8 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 		ctx: ExtensionContext,
 		parsedCommand?: ParsedCommand,
 		note?: string,
-	): Promise<boolean> {
-		if (mode !== "auto" || rule.autoReview === false) return false;
+	): Promise<AutoApproveOutcome> {
+		if (mode !== "auto" || rule.autoReview === false) return { approved: false };
 		const verdict = await classifyPermissionRequest({
 			toolName,
 			input,
@@ -1664,14 +1682,14 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 			ctx,
 			settings: getClassifierSettings(config),
 		});
-		if (verdict.decision !== "allow") return false;
+		if (verdict.decision !== "allow") return { approved: false, escalatedBy: verdict.rationale };
 		if (ctx.hasUI) {
 			ctx.ui.notify(
 				`✓ Auto-approved ${toolName} (${verdict.confidence.toFixed(2)}): ${verdict.rationale}`,
 				"info",
 			);
 		}
-		return true;
+		return { approved: true };
 	}
 
 	async function checkBashPermission(
@@ -1781,22 +1799,28 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 				envPathPrompt ??
 				rule.reason ??
 				(unapprovedSegment ? `Unapproved shell segment: ${unapprovedSegment}` : undefined);
-			if (
-				!envPathPrompt &&
-				(await maybeAutoApprove(
-					"bash",
-					input,
-					rule,
-					unapprovedSegment ?? command,
-					policy.mode,
-					ctx,
-					unapprovedParsed,
-					note,
-				))
-			) {
-				return ALLOW_PERMISSION;
-			}
-			return askPermission("bash", input, note, projectRoot, ctx, unapprovedSegment, unapprovedParsed);
+			const auto = envPathPrompt
+				? { approved: false }
+				: await maybeAutoApprove(
+						"bash",
+						input,
+						rule,
+						unapprovedSegment ?? command,
+						policy.mode,
+						ctx,
+						unapprovedParsed,
+						note,
+					);
+			if (auto.approved) return ALLOW_PERMISSION;
+			return askPermission(
+				"bash",
+				input,
+				withAutoModeReason(note, auto.escalatedBy),
+				projectRoot,
+				ctx,
+				unapprovedSegment,
+				unapprovedParsed,
+			);
 		}
 
 		if (rule.action === "allow") {
@@ -1809,21 +1833,26 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 						: undefined;
 				if (note) {
 					// `auto` keeps its classifier for the segments that escape the sandbox-wide allow.
-					if (
-						await maybeAutoApprove(
-							"bash",
-							input,
-							rule,
-							unapprovedSegment ?? command,
-							policy.mode,
-							ctx,
-							unapprovedParsed,
-							note,
-						)
-					) {
-						return ALLOW_PERMISSION;
-					}
-					return askPermission("bash", input, note, projectRoot, ctx, unapprovedSegment, unapprovedParsed);
+					const auto = await maybeAutoApprove(
+						"bash",
+						input,
+						rule,
+						unapprovedSegment ?? command,
+						policy.mode,
+						ctx,
+						unapprovedParsed,
+						note,
+					);
+					if (auto.approved) return ALLOW_PERMISSION;
+					return askPermission(
+						"bash",
+						input,
+						withAutoModeReason(note, auto.escalatedBy),
+						projectRoot,
+						ctx,
+						unapprovedSegment,
+						unapprovedParsed,
+					);
 				}
 			}
 		}
@@ -2008,10 +2037,15 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 						}
 					}
 				}
-				if (await maybeAutoApprove(toolName, input, rule, undefined, policy.mode, ctx)) {
-					return ALLOW_PERMISSION;
-				}
-				return askPermission(toolName, input, rule.reason, projectRoot, ctx);
+				const auto = await maybeAutoApprove(toolName, input, rule, undefined, policy.mode, ctx);
+				if (auto.approved) return ALLOW_PERMISSION;
+				return askPermission(
+					toolName,
+					input,
+					withAutoModeReason(rule.reason, auto.escalatedBy),
+					projectRoot,
+					ctx,
+				);
 			}
 
 			// action === "allow": still check external path unless opted out
@@ -2080,10 +2114,15 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 			const reason = annotationRiskReason(toolAnnotations(toolName), annotationPolicy.askWhenUnannotated);
 			if (reason) {
 				const syntheticRule: Rule = { tool: toolName, action: "ask", reason: `Unclassified tool ${reason}` };
-				if (await maybeAutoApprove(toolName, input, syntheticRule, undefined, policy.mode, ctx)) {
-					return ALLOW_PERMISSION;
-				}
-				return askPermission(toolName, input, syntheticRule.reason, projectRoot, ctx);
+				const auto = await maybeAutoApprove(toolName, input, syntheticRule, undefined, policy.mode, ctx);
+				if (auto.approved) return ALLOW_PERMISSION;
+				return askPermission(
+					toolName,
+					input,
+					withAutoModeReason(syntheticRule.reason, auto.escalatedBy),
+					projectRoot,
+					ctx,
+				);
 			}
 		}
 

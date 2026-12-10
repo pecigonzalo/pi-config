@@ -2690,6 +2690,21 @@ describe("permissions extension sandbox lifecycle", () => {
 		expect(notifications).toContain("✓ Auto-approved bash (0.97): matches the requested build step");
 	});
 
+	it("names the deciding dimension in the prompt when the classifier escalates", async () => {
+		const approvalTitles: string[] = [];
+		const harness = await createHarness({
+			mode: "auto",
+			approvalTitles,
+			approvalSelection: (choices) => choices[0],
+			classifyPermissionRequest: async () => ({ decision: "escalate", rationale: "destructive risk 0.89" }),
+		});
+		const toolCall = firstToolCall(harness);
+		await toolCall({ toolName: "bash", input: { command: "for f in *; do echo $f; done" } }, harness.ctx);
+
+		expect(approvalTitles).toHaveLength(1);
+		expect(approvalTitles[0]).toContain("auto mode: destructive risk 0.89");
+	});
+
 	it("clears the session mode override on a new session", async () => {
 		const notifications: string[] = [];
 		const harness = await createHarness({
