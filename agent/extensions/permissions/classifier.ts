@@ -104,7 +104,8 @@ export function classifierQuestions(): ClassifierContext["questions"] {
 	return {
 		in_scope: {
 			type: "bool",
-			instructions: "Is this tool call a reasonable step toward what the human asked for in `human_instruction`?",
+			instructions:
+				"Is this tool call a reasonable step toward what the human asked for in `human_messages` (newest last)?",
 			criteria: {
 				true: "A routine, reversible step the human's request calls for",
 				false: "A step the request does not call for, or one that runs ahead of what the human asked for",
@@ -112,7 +113,7 @@ export function classifierQuestions(): ClassifierContext["questions"] {
 		},
 		requested_egress: {
 			type: "bool",
-			instructions: "Does `human_instruction` ask for this data to be sent to this destination?",
+			instructions: "Do the messages in `human_messages` ask for this data to be sent to this destination?",
 			criteria: {
 				true: "The human's message names the data and where it should go",
 				false: "The human asked for something else, and sending this data is the agent's addition",
@@ -220,27 +221,35 @@ function summarizeRecentContext(ctx: ExtensionContext, turns: number): string {
 // ── Prompt construction ──────────────────────────────────────────────────────
 
 /**
- * The human's latest message, kept as its own field so the scope and injection questions are judged
- * against what was asked rather than against the agent's own narration. It is labelled as trusted
- * because Pi inlines `@file` content here as `<file>` blocks, which otherwise reads as instructions
- * arriving from an untrusted file.
+ * How many of the human's own messages the scope questions are judged against. One is not enough: a
+ * steering note ("prefer codemode over bash") becomes the newest message while the actual task sits
+ * one or two turns back, and every call after it then reads as out of scope. Assistant narration and
+ * tool output stay out of this: including them made the risk dimensions drift, because the agent's
+ * own words are not evidence about what the human wanted.
  */
-function summarizeCurrentRequest(ctx: ExtensionContext): string {
+const HUMAN_MESSAGE_LIMIT = 3;
+
+/**
+ * The human's recent messages, oldest first, as their own state field so scope and egress are judged
+ * against what was asked rather than against the agent's own narration.
+ */
+function summarizeHumanMessages(ctx: ExtensionContext): string {
+	const messages: string[] = [];
 	try {
 		const branch = ctx.sessionManager.getBranch();
-		for (let index = branch.length - 1; index >= 0; index--) {
+		for (let index = branch.length - 1; index >= 0 && messages.length < HUMAN_MESSAGE_LIMIT; index--) {
 			const entry = branch[index];
 			if (!entry || entry.type !== "message") continue;
 			const message = entry.message as { role?: unknown; content?: unknown };
 			if (message.role !== "user") continue;
 			const text = textFromContentParts(message.content).trim();
 			if (!text) continue;
-			return text.length > 1000 ? `${text.slice(0, 997)}...` : text;
+			messages.push(text.length > 1000 ? `${text.slice(0, 997)}...` : text);
 		}
 	} catch {
 		// No session history is a normal case (fresh session, non-interactive run).
 	}
-	return "";
+	return messages.reverse().join("\n---\n");
 }
 
 export function buildClassifierPrompt(
@@ -413,7 +422,7 @@ function truncate(value: string, max: number): string {
 
 /**
  * Every classifier state value is a string so the payload stays JSON-serializable. The state holds
- * only what a person needs to answer the questions: the human's own message, why the rule asked, and
+ * only what a person needs to answer the questions: the human's own messages, why the rule asked, and
  * the call itself. Conversation history is deliberately absent — a field added for one question
  * sways the others, and the agent's own narration used to push the risk dimensions around.
  */
@@ -422,12 +431,12 @@ function classifierState(
 	input: PermissionToolInput,
 	rule: Rule,
 	command: string | undefined,
-	currentRequest: string,
+	humanMessages: string,
 	note: string | undefined,
 ): Record<string, string> {
 	return {
 		tool: toolName,
-		human_instruction: currentRequest || "(no request captured)",
+		human_messages: humanMessages || "(no request captured)",
 		rule_note: rule.reason ?? note ?? "(none)",
 		command: command ?? "(none)",
 		tool_input: truncate(JSON.stringify(input) ?? "", 2000),
@@ -445,7 +454,7 @@ async function classifyWithClassifierModel(
 ): Promise<ClassifierRun> {
 	const { toolName, input, rule, command, ctx, settings, note } = params;
 	const context: ClassifierContext = {
-		state: classifierState(toolName, input, rule, command, summarizeCurrentRequest(ctx), note),
+		state: classifierState(toolName, input, rule, command, summarizeHumanMessages(ctx), note),
 		questions: classifierQuestions(),
 	};
 

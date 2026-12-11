@@ -303,7 +303,7 @@ describe("classifier model backend", () => {
 		expect(seen?.state?.rule_note).toBe("workspace-write");
 		expect(seen?.state?.tool).toBe("read");
 		expect(seen?.state).not.toHaveProperty("recent_context");
-		expect(seen?.state).toHaveProperty("human_instruction");
+		expect(seen?.state).toHaveProperty("human_messages");
 	});
 
 	test("falls back to the human-facing note when the rule carries no reason", async () => {
