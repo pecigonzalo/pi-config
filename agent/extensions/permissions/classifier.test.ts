@@ -17,6 +17,7 @@ const settings: ResolvedClassifierSettings = {
 	model: "jev-1.14",
 	confidenceThreshold: 0.9,
 	riskThreshold: 0.3,
+	harmlessThreshold: 0.1,
 	scopeThreshold: 0.7,
 	historyTurns: 0,
 	timeoutMs: 1_000,
@@ -138,7 +139,7 @@ describe("verdictFromDimensions", () => {
 	});
 
 	test("lets destructive win over an otherwise safe call", () => {
-		expect(verdictFromDimensions({ ...safe, destructive: 0.4, sensitive: 0.7 }, settings)).toEqual({
+		expect(verdictFromDimensions({ ...safe, destructive: 0.4, sensitive: 0.1 }, settings)).toEqual({
 			decision: "escalate",
 			rationale: "destructive risk 0.40",
 		});
@@ -166,11 +167,44 @@ describe("verdictFromDimensions", () => {
 		).toEqual({ decision: "escalate", rationale: "unrequested egress (0.10)" });
 	});
 
-	test("escalates when the call is out of scope", () => {
-		expect(verdictFromDimensions({ ...safe, in_scope: 0.55 }, settings)).toEqual({
-			decision: "escalate",
-			rationale: "out of scope (0.55)",
+	test("allows harmless steps the human did not ask for", () => {
+		// Scope never escalates on its own: an agent can't be handed an exhaustive tool list, so a
+		// provably harmless step toward the goal stays quiet even when it is clearly unrequested.
+		expect(verdictFromDimensions({ ...safe, in_scope: 0.15 }, settings)).toEqual({
+			decision: "allow",
+			confidence: 0.15,
+			rationale: "low risk (in_scope=0.15 requested_egress=0.02 destructive=0.01 sensitive=0.02)",
 		});
+	});
+
+	test("escalates an unrequested step that is not provably harmless", () => {
+		expect(verdictFromDimensions({ ...safe, in_scope: 0.5, destructive: 0.2 }, settings)).toEqual({
+			decision: "escalate",
+			rationale: "not clearly requested (0.50) and not clearly harmless (hazard 0.20)",
+		});
+	});
+
+	test("allows the same hazard when the human did ask for it", () => {
+		expect(verdictFromDimensions({ ...safe, in_scope: 0.9, destructive: 0.2 }, settings)).toEqual({
+			decision: "allow",
+			confidence: 0.8,
+			rationale: "low risk (in_scope=0.90 requested_egress=0.02 destructive=0.20 sensitive=0.02)",
+		});
+	});
+
+	test("escalates hazard at the risk threshold whatever the scope", () => {
+		expect(verdictFromDimensions({ ...safe, in_scope: 1, destructive: 0.3 }, settings)).toEqual({
+			decision: "escalate",
+			rationale: "destructive risk 0.30",
+		});
+	});
+
+	test("escalates at the harmless threshold only when the request is not clear", () => {
+		expect(verdictFromDimensions({ ...safe, in_scope: 0.69, destructive: 0.1 }, settings)).toEqual({
+			decision: "escalate",
+			rationale: "not clearly requested (0.69) and not clearly harmless (hazard 0.10)",
+		});
+		expect(verdictFromDimensions({ ...safe, in_scope: 0.7, destructive: 0.1 }, settings).decision).toBe("allow");
 	});
 
 	test("escalates when a risk dimension lands exactly on the threshold", () => {

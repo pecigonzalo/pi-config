@@ -152,6 +152,7 @@
  *       "model": "jev-1.14",
  *       "confidenceThreshold": 0.9,
  *       "riskThreshold": 0.3,
+ *       "harmlessThreshold": 0.1,
  *       "scopeThreshold": 0.7,
  *       "historyTurns": 6,
  *       "timeoutMs": 8000
@@ -161,10 +162,12 @@
  *   The classifier uses a classifier model when the configured provider/model pair resolves to
  *   one (for example opencode-go/jev-1.14 or opencode/jev-1.13-free), and otherwise falls back to a
  *   chat completion with a JSON contract. Classifier models answer one probability per decision
- *   dimension (in_scope, destructive, sensitive) and are gated on those probabilities: a risk at or
- *   above `riskThreshold` escalates, `in_scope` below `scopeThreshold` escalates, and the band in
- *   between reaches the human. `confidenceThreshold` applies to the chat fallback, whose JSON verdict
- *   carries its own confidence. The audit log records every probability for tuning.
+ *   dimension (in_scope, requested_egress, destructive, sensitive). Hazard is
+ *   `max(destructive, sensitive * (1 - requested_egress))`: at or above `riskThreshold` it escalates
+ *   whatever the scope, and at or above `harmlessThreshold` it escalates unless the request is
+ *   clearly in scope. Being out of scope never escalates a call that is provably harmless.
+ *   `confidenceThreshold` applies to the chat fallback, whose JSON verdict carries its own
+ *   confidence. The audit log records every probability for tuning.
  *
  * Annotation default ("annotations" config section):
  *   A tool that no rule classifies gets one last check against its declared tool annotations

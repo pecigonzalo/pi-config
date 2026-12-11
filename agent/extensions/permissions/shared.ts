@@ -101,13 +101,20 @@ export interface ClassifierSettings {
 	 */
 	confidenceThreshold?: number;
 	/**
-	 * A risk dimension (destructive, sensitive) at or above this probability escalates. 0.3 is the
-	 * System One starting point for "no". Defaults to 0.3.
+	 * A risk dimension at or above this escalates, whatever the scope. 0.3 is the System One starting
+	 * point for "no". Defaults to 0.3.
 	 */
 	riskThreshold?: number;
 	/**
-	 * Minimum probability that the call is in scope of the current request; below this it escalates.
-	 * 0.7 is the System One starting point for "yes". Defaults to 0.7.
+	 * A call the human did not clearly ask for escalates once its hazard reaches this, because it is
+	 * not provably harmless. Below it, an unrequested step is allowed: an agent cannot be handed an
+	 * exhaustive list of tools, and harmless progress toward the goal should not interrupt.
+	 * Defaults to 0.1.
+	 */
+	harmlessThreshold?: number;
+	/**
+	 * How clearly the request must ask for a call before it counts as asked for. 0.7 is the System One
+	 * starting point for "yes". Defaults to 0.7.
 	 */
 	scopeThreshold?: number;
 	/** How many recent session entries to include as context for the classifier. */
@@ -124,6 +131,7 @@ export interface ResolvedClassifierSettings {
 	model: string;
 	confidenceThreshold: number;
 	riskThreshold: number;
+	harmlessThreshold: number;
 	scopeThreshold: number;
 	historyTurns: number;
 	timeoutMs: number;

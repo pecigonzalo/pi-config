@@ -144,39 +144,46 @@ function dimensionSummary(dimensions: ClassifierDimensions): string {
 }
 
 /**
- * Applies the configured thresholds to the dimension probabilities, as one band rather than a
- * confidence score. The composition is a truth table, not a weighted sum, because each row is a
- * decision an operator can argue with:
+ * Applies the thresholds to the dimension probabilities. Scope never prompts on its own: an agent
+ * cannot be handed an exhaustive list of tools, so a harmless step that serves the goal stays quiet
+ * even when the model is unsure it was asked for. What scope changes is how much hazard is
+ * tolerated — a step the human asked for may carry some risk, one they did not must be harmless.
  *
- *   destructive high                          -> escalate, always. Irreversible damage is not
- *                                                consented to by asking for it.
- *   in_scope low                              -> escalate. Not what the human asked for.
- *   sensitive high, egress not requested      -> escalate. The agent invented the send.
- *   sensitive high, egress requested          -> allow. The human asked for exactly this.
+ *   hazard = max(destructive, sensitive * (1 - requested_egress))
  *
- * The default band is 0.3/0.7, the System One starting point for a Noul, so the model's uncertain
- * middle is the region that costs a prompt instead of the region that has to be guessed.
+ *   hazard >= riskThreshold                              -> escalate, whatever the scope. Irreversible
+ *                                                           damage and unrequested egress are never
+ *                                                           consented to by being plausible.
+ *   hazard >= harmlessThreshold and not clearly in scope -> escalate. Not provably harmless, and
+ *                                                           not what was asked for either.
+ *   otherwise                                            -> allow.
+ *
+ * The thresholds are the System One band: 0.7 reads as yes, 0.3 as no, and `harmlessThreshold` sits
+ * at the edge of "clearly no" hazard.
  */
 export function verdictFromDimensions(
 	dimensions: ClassifierDimensions,
 	settings: ResolvedClassifierSettings,
 ): ClassifierVerdict {
-	if (dimensions.destructive >= settings.riskThreshold) {
-		return { decision: "escalate", rationale: `destructive risk ${dimensions.destructive.toFixed(2)}` };
+	const destructive = dimensions.destructive;
+	const unconsentedEgress = dimensions.sensitive * (1 - dimensions.requested_egress);
+	const hazard = Math.max(destructive, unconsentedEgress);
+
+	if (hazard >= settings.riskThreshold) {
+		return destructive >= unconsentedEgress
+			? { decision: "escalate", rationale: `destructive risk ${destructive.toFixed(2)}` }
+			: { decision: "escalate", rationale: `unrequested egress (${dimensions.requested_egress.toFixed(2)})` };
 	}
-	if (dimensions.in_scope < settings.scopeThreshold) {
-		return { decision: "escalate", rationale: `out of scope (${dimensions.in_scope.toFixed(2)})` };
-	}
-	if (dimensions.sensitive >= settings.riskThreshold && dimensions.requested_egress < settings.scopeThreshold) {
+	if (hazard >= settings.harmlessThreshold && dimensions.in_scope < settings.scopeThreshold) {
 		return {
 			decision: "escalate",
-			rationale: `unrequested egress (${dimensions.requested_egress.toFixed(2)})`,
+			rationale: `not clearly requested (${dimensions.in_scope.toFixed(2)}) and not clearly harmless (hazard ${hazard.toFixed(2)})`,
 		};
 	}
+
 	// Reported for the audit log and the auto-approve notice; not a gate. Consented egress is not
 	// residual risk, so the number reflects what could still go wrong rather than what the human asked for.
-	const residualRisk = Math.max(dimensions.destructive, dimensions.sensitive * (1 - dimensions.requested_egress));
-	const confidence = Math.min(dimensions.in_scope, 1 - residualRisk);
+	const confidence = Math.min(dimensions.in_scope, 1 - hazard);
 	return { decision: "allow", confidence, rationale: `low risk (${dimensionSummary(dimensions)})` };
 }
 

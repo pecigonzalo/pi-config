@@ -352,9 +352,11 @@
   "classifier": {
     "provider": "opencode-go",
     "model": "jev-1.14",
-    // Escalate once destructive or sensitive risk reaches this probability (0.3 is System One's "no").
+    // Escalate once hazard (destructive risk, or egress the request did not ask for) reaches this.
     "riskThreshold": 0.3,
-    // Escalate unless the call is at least this likely to be in scope (0.7 is System One's "yes").
+    // Below this, an unrequested step counts as harmless and is allowed without a prompt.
+    "harmlessThreshold": 0.1,
+    // A step above `harmlessThreshold` also escalates when the request is less than this clear.
     "scopeThreshold": 0.7,
   },
 }

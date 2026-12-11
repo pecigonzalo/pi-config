@@ -484,6 +484,7 @@ const DEFAULT_CLASSIFIER_SETTINGS: ResolvedClassifierSettings = {
 	model: "claude-haiku-4-5",
 	confidenceThreshold: 0.9,
 	riskThreshold: 0.3,
+	harmlessThreshold: 0.1,
 	scopeThreshold: 0.7,
 	historyTurns: 6,
 	timeoutMs: 8000,
