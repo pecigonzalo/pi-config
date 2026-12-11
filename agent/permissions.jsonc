@@ -352,10 +352,9 @@
   "classifier": {
     "provider": "opencode-go",
     "model": "jev-1.14",
-    // Escalate once destructive risk, or unrequested egress, reaches this combined score.
+    // Escalate once destructive or sensitive risk reaches this probability (0.3 is System One's "no").
     "riskThreshold": 0.3,
-    // How much being out of scope contributes to that score. 0.5 means a harmless call has to be
-    // at most 0.4 in scope to prompt on scope alone.
-    "scopeWeight": 0.5,
+    // Escalate unless the call is at least this likely to be in scope (0.7 is System One's "yes").
+    "scopeThreshold": 0.7,
   },
 }

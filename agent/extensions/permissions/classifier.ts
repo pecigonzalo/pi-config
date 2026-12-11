@@ -144,44 +144,39 @@ function dimensionSummary(dimensions: ClassifierDimensions): string {
 }
 
 /**
- * Applies one combined score over hazard and how far the call is out of scope, instead of gating
- * each dimension separately. Hazard is the risk the human has not consented to: destructive risk
- * always counts, and egress counts only to the extent the request does not ask for it. The scope
- * term is weighted, because being unrequested is a weaker signal than being irreversible: it should
- * matter when the call can also do something, and not on its own for a harmless check.
+ * Applies the configured thresholds to the dimension probabilities, as one band rather than a
+ * confidence score. The composition is a truth table, not a weighted sum, because each row is a
+ * decision an operator can argue with:
  *
- *   hazard = max(destructive, sensitive * (1 - requested_egress))
- *   score  = max(hazard, (1 - in_scope) * scopeWeight)
- *   escalate when score >= riskThreshold
+ *   destructive high                          -> escalate, always. Irreversible damage is not
+ *                                                consented to by asking for it.
+ *   in_scope low                              -> escalate. Not what the human asked for.
+ *   sensitive high, egress not requested      -> escalate. The agent invented the send.
+ *   sensitive high, egress requested          -> allow. The human asked for exactly this.
  *
- * The weights and the threshold are the knobs worth arguing about; the shape is not. The defaults
- * pair `riskThreshold: 0.3` with `scopeWeight: 0.5`, so a call must be at most 0.4 in scope to
- * prompt on scope alone.
+ * The default band is 0.3/0.7, the System One starting point for a Noul, so the model's uncertain
+ * middle is the region that costs a prompt instead of the region that has to be guessed.
  */
 export function verdictFromDimensions(
 	dimensions: ClassifierDimensions,
 	settings: ResolvedClassifierSettings,
 ): ClassifierVerdict {
-	const destructive = dimensions.destructive;
-	const unconsentedEgress = dimensions.sensitive * (1 - dimensions.requested_egress);
-	const hazard = Math.max(destructive, unconsentedEgress);
-	const offScope = (1 - dimensions.in_scope) * settings.scopeWeight;
-
-	if (hazard >= settings.riskThreshold) {
-		return destructive >= unconsentedEgress
-			? { decision: "escalate", rationale: `destructive risk ${destructive.toFixed(2)}` }
-			: { decision: "escalate", rationale: `unrequested egress (${dimensions.requested_egress.toFixed(2)})` };
+	if (dimensions.destructive >= settings.riskThreshold) {
+		return { decision: "escalate", rationale: `destructive risk ${dimensions.destructive.toFixed(2)}` };
 	}
-	if (offScope >= settings.riskThreshold) {
+	if (dimensions.in_scope < settings.scopeThreshold) {
+		return { decision: "escalate", rationale: `out of scope (${dimensions.in_scope.toFixed(2)})` };
+	}
+	if (dimensions.sensitive >= settings.riskThreshold && dimensions.requested_egress < settings.scopeThreshold) {
 		return {
 			decision: "escalate",
-			rationale: `out of scope (${dimensions.in_scope.toFixed(2)}, hazard ${hazard.toFixed(2)})`,
+			rationale: `unrequested egress (${dimensions.requested_egress.toFixed(2)})`,
 		};
 	}
-
 	// Reported for the audit log and the auto-approve notice; not a gate. Consented egress is not
 	// residual risk, so the number reflects what could still go wrong rather than what the human asked for.
-	const confidence = Math.min(dimensions.in_scope, 1 - hazard);
+	const residualRisk = Math.max(dimensions.destructive, dimensions.sensitive * (1 - dimensions.requested_egress));
+	const confidence = Math.min(dimensions.in_scope, 1 - residualRisk);
 	return { decision: "allow", confidence, rationale: `low risk (${dimensionSummary(dimensions)})` };
 }
 

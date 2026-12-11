@@ -17,7 +17,7 @@ const settings: ResolvedClassifierSettings = {
 	model: "jev-1.14",
 	confidenceThreshold: 0.9,
 	riskThreshold: 0.3,
-	scopeWeight: 0.5,
+	scopeThreshold: 0.7,
 	historyTurns: 0,
 	timeoutMs: 1_000,
 	maxTokens: 100,
@@ -138,7 +138,7 @@ describe("verdictFromDimensions", () => {
 	});
 
 	test("lets destructive win over an otherwise safe call", () => {
-		expect(verdictFromDimensions({ ...safe, destructive: 0.4, sensitive: 0.1 }, settings)).toEqual({
+		expect(verdictFromDimensions({ ...safe, destructive: 0.4, sensitive: 0.7 }, settings)).toEqual({
 			decision: "escalate",
 			rationale: "destructive risk 0.40",
 		});
@@ -166,26 +166,10 @@ describe("verdictFromDimensions", () => {
 		).toEqual({ decision: "escalate", rationale: "unrequested egress (0.10)" });
 	});
 
-	test("escalates when the call is far out of scope even with no hazard", () => {
-		expect(verdictFromDimensions({ ...safe, in_scope: 0.35 }, settings)).toEqual({
+	test("escalates when the call is out of scope", () => {
+		expect(verdictFromDimensions({ ...safe, in_scope: 0.55 }, settings)).toEqual({
 			decision: "escalate",
-			rationale: "out of scope (0.35, hazard 0.02)",
-		});
-	});
-
-	test("allows a harmless call that is only mildly out of scope", () => {
-		// scopeWeight 0.5 maps in_scope 0.43 to 0.285, just under the 0.3 threshold.
-		expect(verdictFromDimensions({ ...safe, in_scope: 0.43 }, settings)).toEqual({
-			decision: "allow",
-			confidence: 0.43,
-			rationale: "low risk (in_scope=0.43 requested_egress=0.02 destructive=0.01 sensitive=0.02)",
-		});
-	});
-
-	test("escalates a mildly out-of-scope call once it carries hazard", () => {
-		expect(verdictFromDimensions({ ...safe, in_scope: 0.43, destructive: 0.4 }, settings)).toEqual({
-			decision: "escalate",
-			rationale: "destructive risk 0.40",
+			rationale: "out of scope (0.55)",
 		});
 	});
 
@@ -203,6 +187,7 @@ describe("verdictFromDimensions", () => {
 			rationale: "low risk (in_scope=0.70 requested_egress=0.02 destructive=0.01 sensitive=0.02)",
 		});
 	});
+
 	test("reports the weakest probability as confidence without gating on it", () => {
 		const verdict = verdictFromDimensions({ ...safe, in_scope: 0.94, sensitive: 0.06 }, settings);
 		expect(verdict).toEqual({
