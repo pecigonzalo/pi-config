@@ -101,15 +101,15 @@ export interface ClassifierSettings {
 	 */
 	confidenceThreshold?: number;
 	/**
-	 * A risk dimension (destructive, sensitive) at or above this probability escalates. 0.3 is the
-	 * System One starting point for "no". Defaults to 0.3.
+	 * A risk dimension at or above this escalates. Also the threshold the combined score is compared
+	 * against. 0.3 is the System One starting point for "no". Defaults to 0.3.
 	 */
 	riskThreshold?: number;
 	/**
-	 * Minimum probability that the call is in scope of the current request; below this it escalates.
-	 * 0.7 is the System One starting point for "yes". Defaults to 0.7.
+	 * Weight applied to how far a call is out of scope when it is combined with hazard. 0.5 means an
+	 * unrequested call must be at most 0.4 in scope before scope alone prompts. Defaults to 0.5.
 	 */
-	scopeThreshold?: number;
+	scopeWeight?: number;
 	/** How many recent session entries to include as context for the classifier. */
 	historyTurns?: number;
 	/** Hard timeout for the classifier call; a timeout always escalates. */
@@ -124,7 +124,7 @@ export interface ResolvedClassifierSettings {
 	model: string;
 	confidenceThreshold: number;
 	riskThreshold: number;
-	scopeThreshold: number;
+	scopeWeight: number;
 	historyTurns: number;
 	timeoutMs: number;
 	maxTokens: number;

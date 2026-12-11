@@ -688,7 +688,7 @@ describe("auto mode", () => {
 		expect(settings.model).toBe("claude-haiku-4-5");
 		expect(settings.confidenceThreshold).toBe(0.9);
 		expect(settings.riskThreshold).toBe(0.3);
-		expect(settings.scopeThreshold).toBe(0.7);
+		expect(settings.scopeWeight).toBe(0.5);
 	});
 
 	it("merges explicit classifier overrides over the defaults", () => {
