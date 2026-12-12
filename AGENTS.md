@@ -21,4 +21,5 @@ Do not use Prettier or ESLint directly, and do not run Oxfmt or Oxlint over the 
 ### Pi Extensions
 
 - Keep local Pi extensions self-contained: put extension dependencies, scripts, tests, and package metadata inside the extension package when possible.
+- Put usage hints for an extension in that extension's tool `promptSnippet` and `promptGuidelines`, not in `agent/AGENTS.md`. The prompt travels with the extension, so it stays correct when the extension changes or a different configuration loads it.
 - Top-level shortcuts may point into extension packages, but avoid adding extension-specific dependencies to the global package unless necessary.

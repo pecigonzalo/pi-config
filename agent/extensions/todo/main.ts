@@ -117,6 +117,7 @@ export const TODO_PROMPT_GUIDELINES = [
 	"Use `todo` archive with id and archived, link/unlink for relationships, clear with only action, and set_wip_limit with limit.",
 	"Before starting complex multi-step work, use the `todo` tool to create or update the relevant todo items so progress stays visible throughout the turn.",
 	"Keep `todo` tool work focused and update todo status promptly when work starts, pauses, or finishes.",
+	"Finish one `in-progress` item before you promote the next when the WIP limit matters. Prefer `codemode` for `todo` and `todo_query` calls so one script batches the reads and writes.",
 	"Use `todo` parent and blocker links when sequencing matters or one task depends on another.",
 ];
 

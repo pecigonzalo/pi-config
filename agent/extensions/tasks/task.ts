@@ -5276,6 +5276,7 @@ export default function (pi: ExtensionAPI) {
 			"Use `task` for substantial focused delegation; skip it for trivial work.",
 			"Every `task` step must define worker behavior: set `agent` (for example `reviewer`, `thinker`, or `implementer`) or provide a behavioral `prompt`; do not send bare `{ task: ... }` steps.",
 			'Use `mode: "parallel"` for independent steps and `mode: "chain"` only when later steps need `{previous}`.',
+			"Run at most one read-write worker in a parallel batch. Read-only workers can run together, but two workers that write collide.",
 		],
 		parameters: SubagentParams,
 		prepareArguments: prepareTaskToolArguments,
