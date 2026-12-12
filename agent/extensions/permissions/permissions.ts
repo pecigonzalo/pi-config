@@ -150,27 +150,24 @@
  *       "enabled": true,
  *       "provider": "opencode-go",
  *       "model": "jev-1.14",
- *       "confidenceThreshold": 0.9,
  *       "riskThreshold": 0.3,
  *       "harmlessThreshold": 0.1,
  *       "scopeThreshold": 0.7,
  *       "onUnavailable": "ask",
- *       "historyTurns": 6,
  *       "timeoutMs": 8000
  *     }
  *   }
  *
- *   The classifier uses a classifier model when the configured provider/model pair resolves to
- *   one (for example opencode-go/jev-1.14 or opencode/jev-1.13-free), and otherwise falls back to a
- *   chat completion with a JSON contract. Classifier models answer one probability per decision
- *   dimension (in_scope, requested_egress, destructive, sensitive). Hazard is
+ *   Auto mode needs a System One model (for example opencode-go/jev-1.14). A chat model cannot act
+ *   as the classifier, so `provider` and `model` are empty by default: no model means no answer, and
+ *   `onUnavailable` decides what happens. The model answers one probability per decision dimension
+ *   (in_scope, requested_egress, destructive, sensitive). Hazard is
  *   `max(destructive, sensitive * (1 - requested_egress))`: at or above `riskThreshold` it escalates
  *   whatever the scope, and at or above `harmlessThreshold` it escalates unless the request is
  *   clearly in scope. Being out of scope never escalates a call that is provably harmless.
- *   `confidenceThreshold` applies to the chat fallback, whose JSON verdict carries its own
- *   confidence. `onUnavailable` decides what happens when the classifier gives no answer: `ask`
- *   prompts the human, `deny` blocks the call and tells the agent to try another route. The audit
- *   log records every probability for tuning.
+ *   `onUnavailable` decides what happens when the classifier gives no answer: `ask` prompts the
+ *   human, `deny` blocks the call and tells the agent to try another route. The audit log records
+ *   every probability and the decision table for tuning.
  *
  * Annotation default ("annotations" config section):
  *   A tool that no rule classifies gets one last check against its declared tool annotations

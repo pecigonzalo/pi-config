@@ -91,15 +91,10 @@ export interface PermissionsConfig {
 export interface ClassifierSettings {
 	/** Kill switch within auto mode. Defaults to true. */
 	enabled?: boolean;
-	/** Model provider id, e.g. "anthropic". Defaults to "anthropic". */
+	/** Provider of the System One model, e.g. "opencode-go". Empty means no classifier. */
 	provider?: string;
-	/** Model id to classify with. Defaults to a small/cheap model, not the main session model. */
+	/** System One model id, e.g. "jev-1.14". Empty means no classifier. */
 	model?: string;
-	/**
-	 * Minimum confidence (0-1) for a verdict from the chat fallback, which answers free-form JSON with
-	 * its own confidence. Classifier models are gated on `riskThreshold` and `scopeThreshold` instead.
-	 */
-	confidenceThreshold?: number;
 	/**
 	 * A risk dimension at or above this escalates, whatever the scope. 0.3 is the System One starting
 	 * point for "no". Defaults to 0.3.
@@ -117,32 +112,25 @@ export interface ClassifierSettings {
 	 * starting point for "yes". Defaults to 0.7.
 	 */
 	scopeThreshold?: number;
-	/** How many recent session entries to include as context for the classifier. */
 	/**
 	 * What to do when the classifier gives no answer: a timeout, an error, a missing model, or an
 	 * unreadable response. `ask` prompts the human. `deny` blocks the call with a reason, which suits
 	 * runs with no UI. Defaults to `ask`.
 	 */
 	onUnavailable?: "ask" | "deny";
-	historyTurns?: number;
 	/** Hard timeout for the classifier call; a timeout always escalates. */
 	timeoutMs?: number;
-	/** Max output tokens for the classifier's verdict response. */
-	maxTokens?: number;
 }
 
 export interface ResolvedClassifierSettings {
 	enabled: boolean;
 	provider: string;
 	model: string;
-	confidenceThreshold: number;
 	riskThreshold: number;
 	harmlessThreshold: number;
 	scopeThreshold: number;
 	onUnavailable: "ask" | "deny";
-	historyTurns: number;
 	timeoutMs: number;
-	maxTokens: number;
 }
 
 export interface EffectivePolicy {

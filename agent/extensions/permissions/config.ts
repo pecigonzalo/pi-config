@@ -480,16 +480,15 @@ export function compileModeDefaults(mode: PermissionMode): { rules: Rule[]; exte
 
 const DEFAULT_CLASSIFIER_SETTINGS: ResolvedClassifierSettings = {
 	enabled: true,
-	provider: "anthropic",
-	model: "claude-haiku-4-5",
-	confidenceThreshold: 0.9,
+	// No model by default. Auto mode needs a System One model, and a chat model cannot act as one.
+	// Without a model the classifier gives no answer, and `onUnavailable` applies.
+	provider: "",
+	model: "",
 	riskThreshold: 0.3,
 	harmlessThreshold: 0.1,
 	scopeThreshold: 0.7,
 	onUnavailable: "ask",
-	historyTurns: 6,
 	timeoutMs: 8000,
-	maxTokens: 300,
 };
 
 /**

@@ -684,9 +684,8 @@ describe("auto mode", () => {
 	it("resolves classifier settings with defaults when unconfigured", () => {
 		const settings = configModule.getClassifierSettings({});
 		expect(settings.enabled).toBe(true);
-		expect(settings.provider).toBe("anthropic");
-		expect(settings.model).toBe("claude-haiku-4-5");
-		expect(settings.confidenceThreshold).toBe(0.9);
+		expect(settings.provider).toBe("");
+		expect(settings.model).toBe("");
 		expect(settings.riskThreshold).toBe(0.3);
 		expect(settings.scopeThreshold).toBe(0.7);
 		expect(settings.onUnavailable).toBe("ask");
@@ -703,12 +702,11 @@ describe("auto mode", () => {
 
 	it("merges explicit classifier overrides over the defaults", () => {
 		const settings = configModule.getClassifierSettings({
-			classifier: { model: "claude-sonnet-5", confidenceThreshold: 0.5 },
+			classifier: { model: "jev-1.14", riskThreshold: 0.2 },
 		});
-		expect(settings.model).toBe("claude-sonnet-5");
-		expect(settings.confidenceThreshold).toBe(0.5);
-		expect(settings.riskThreshold).toBe(0.3);
-		expect(settings.provider).toBe("anthropic");
+		expect(settings.model).toBe("jev-1.14");
+		expect(settings.riskThreshold).toBe(0.2);
+		expect(settings.provider).toBe("");
 	});
 });
 
