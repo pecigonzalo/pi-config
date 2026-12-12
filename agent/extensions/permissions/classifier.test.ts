@@ -1,10 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
 import type { ClassifierResult } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	buildClassifierPrompt,
 	classifierQuestions,
 	classifyPermissionRequest,
+	describeConditions,
 	isHardEscalate,
 	parseClassifierVerdict,
 	verdictFromDimensions,
@@ -125,6 +129,33 @@ describe("classifierQuestions", () => {
 			expect(question.type).toBe("bool");
 			expect(question.instructions.length).toBeGreaterThan(0);
 		}
+	});
+});
+
+describe("describeConditions", () => {
+	const safe = { in_scope: 0.98, requested_egress: 0.02, destructive: 0.01, sensitive: 0.02 };
+
+	test("records one row per condition with its side and result", () => {
+		const rows = describeConditions(safe, settings);
+		expect(rows.map((row) => row.id)).toEqual(["destructive", "unrequested_egress", "hazard", "in_scope"]);
+		expect(rows.map((row) => row.side)).toEqual(["at_most", "at_most", "at_most", "at_least"]);
+		expect(rows.map((row) => row.result)).toEqual(["pass", "pass", "pass", "pass"]);
+		expect(rows[0]?.threshold).toBe(0.3);
+		expect(rows[3]?.threshold).toBe(0.7);
+	});
+
+	test("marks the hazard row as cleared by intent when the request covers it", () => {
+		const rows = describeConditions({ ...safe, in_scope: 0.9, destructive: 0.2 }, settings);
+		const hazard = rows.find((row) => row.id === "hazard");
+		expect(hazard?.result).toBe("fail");
+		expect(hazard?.clearedBy).toBe("in_scope");
+		expect(rows.find((row) => row.id === "in_scope")?.result).toBe("pass");
+	});
+
+	test("does not clear the hazard row when the request is not clear", () => {
+		const rows = describeConditions({ ...safe, in_scope: 0.4, destructive: 0.2 }, settings);
+		expect(rows.find((row) => row.id === "hazard")?.clearedBy).toBeUndefined();
+		expect(rows.find((row) => row.id === "in_scope")?.result).toBe("fail");
 	});
 });
 
@@ -392,6 +423,27 @@ describe("classifier model backend", () => {
 		);
 		expect(verdict.decision).toBe("escalate");
 		expect(verdict).not.toHaveProperty("failed");
+	});
+
+	test("logs the decision table with the verdict", async () => {
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-classifier-log-"));
+		const ctx = {
+			...fakeContext(classifierResult({ answers: safeAnswers })),
+			sessionManager: {
+				getBranch: () => [],
+				getSessionId: () => "test-session",
+				getSessionDir: () => dir,
+			},
+		} as unknown as ExtensionContext;
+
+		await classify(ctx);
+
+		const logPath = path.join(dir, "test-session.permissions-classifier.jsonl");
+		const entry = JSON.parse((await fs.readFile(logPath, "utf8")).trim());
+		expect(entry.decision).toBe("allow");
+		expect(entry.conditions).toHaveLength(4);
+		expect(entry.conditions[0]).toMatchObject({ id: "destructive", side: "at_most", result: "pass" });
+		expect(entry.conditions[3]).toMatchObject({ id: "in_scope", side: "at_least", result: "pass" });
 	});
 
 	test("escalates when the classifier call fails", async () => {

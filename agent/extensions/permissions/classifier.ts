@@ -147,21 +147,67 @@ function dimensionSummary(dimensions: ClassifierDimensions): string {
 	return DIMENSION_ORDER.map((id) => `${id}=${dimensions[id].toFixed(2)}`).join(" ");
 }
 
+/** One row of the decision table, in the form the audit log records it. */
+export interface ClassifierCondition {
+	/** `hazard` and `unrequested_egress` are combined rows. The others are model answers. */
+	id: "destructive" | "unrequested_egress" | "hazard" | "in_scope";
+	/** Model probability, or the combined value for a derived row. */
+	probability: number;
+	threshold: number;
+	/** `at_least` passes at or above the threshold. `at_most` passes below it. */
+	side: "at_least" | "at_most";
+	result: "pass" | "fail";
+	/** Set when the row failed on its own and the request cleared it. */
+	clearedBy?: "in_scope";
+}
+
+function condition(
+	id: ClassifierCondition["id"],
+	probability: number,
+	threshold: number,
+	side: ClassifierCondition["side"],
+	clearedBy?: "in_scope",
+): ClassifierCondition {
+	const pass = side === "at_least" ? probability >= threshold : probability < threshold;
+	return { id, probability, threshold, side, result: pass ? "pass" : "fail", ...(clearedBy ? { clearedBy } : {}) };
+}
+
+/**
+ * Builds the decision table. The verdict and the audit log both use this list, so the logged rows
+ * always match the rows that decided. A person can read one row and argue with one threshold.
+ *
+ *   destructive          hazard from data loss or history rewrite, at most `riskThreshold`
+ *   unrequested_egress   `sensitive` weighted by missing consent, at most `riskThreshold`
+ *   hazard               the larger of the two, at most `harmlessThreshold`
+ *   in_scope             the request covers the call, at least `scopeThreshold`
+ *
+ * A failed `hazard` row escalates only when `in_scope` also fails. That is how a harmless step
+ * stays quiet even when the model is unsure it was asked for.
+ */
+export function describeConditions(
+	dimensions: ClassifierDimensions,
+	settings: ResolvedClassifierSettings,
+): ClassifierCondition[] {
+	const destructive = dimensions.destructive;
+	const unrequestedEgress = dimensions.sensitive * (1 - dimensions.requested_egress);
+	const hazard = Math.max(destructive, unrequestedEgress);
+	const inScope = dimensions.in_scope;
+	const clearedBy = hazard >= settings.harmlessThreshold && inScope >= settings.scopeThreshold;
+	return [
+		condition("destructive", destructive, settings.riskThreshold, "at_most"),
+		condition("unrequested_egress", unrequestedEgress, settings.riskThreshold, "at_most"),
+		condition("hazard", hazard, settings.harmlessThreshold, "at_most", clearedBy ? "in_scope" : undefined),
+		condition("in_scope", inScope, settings.scopeThreshold, "at_least"),
+	];
+}
+
 /**
  * Applies the thresholds to the dimension probabilities. Scope never prompts on its own: an agent
  * cannot be handed an exhaustive list of tools, so a harmless step that serves the goal stays quiet
  * even when the model is unsure it was asked for. What scope changes is how much hazard is
- * tolerated — a step the human asked for may carry some risk, one they did not must be harmless.
+ * tolerated. A step the human asked for may carry some risk. One they did not must be harmless.
  *
- *   hazard = max(destructive, sensitive * (1 - requested_egress))
- *
- *   hazard >= riskThreshold                              -> escalate, whatever the scope. Irreversible
- *                                                           damage and unrequested egress are never
- *                                                           consented to by being plausible.
- *   hazard >= harmlessThreshold and not clearly in scope -> escalate. Not provably harmless, and
- *                                                           not what was asked for either.
- *   otherwise                                            -> allow.
- *
+ * The rows come from `describeConditions`, so the audit log records the same table that decided.
  * The thresholds are the System One band: 0.7 reads as yes, 0.3 as no, and `harmlessThreshold` sits
  * at the edge of "clearly no" hazard.
  */
@@ -169,25 +215,31 @@ export function verdictFromDimensions(
 	dimensions: ClassifierDimensions,
 	settings: ResolvedClassifierSettings,
 ): ClassifierVerdict {
-	const destructive = dimensions.destructive;
-	const unconsentedEgress = dimensions.sensitive * (1 - dimensions.requested_egress);
-	const hazard = Math.max(destructive, unconsentedEgress);
+	const [destructive, egress, hazard, inScope] = describeConditions(dimensions, settings);
+	const hazardValue = hazard?.probability ?? 0;
 
-	if (hazard >= settings.riskThreshold) {
-		return destructive >= unconsentedEgress
-			? { decision: "escalate", rationale: `destructive risk ${destructive.toFixed(2)}` }
-			: { decision: "escalate", rationale: `unrequested egress (${dimensions.requested_egress.toFixed(2)})` };
-	}
-	if (hazard >= settings.harmlessThreshold && dimensions.in_scope < settings.scopeThreshold) {
+	if (destructive?.result === "fail") {
 		return {
 			decision: "escalate",
-			rationale: `not clearly requested (${dimensions.in_scope.toFixed(2)}) and not clearly harmless (hazard ${hazard.toFixed(2)})`,
+			rationale: `destructive risk ${(destructive.probability ?? 0).toFixed(2)}`,
+		};
+	}
+	if (egress?.result === "fail") {
+		return {
+			decision: "escalate",
+			rationale: `unrequested egress (${dimensions.requested_egress.toFixed(2)})`,
+		};
+	}
+	if (hazard?.result === "fail" && inScope?.result === "fail") {
+		return {
+			decision: "escalate",
+			rationale: `not clearly requested (${dimensions.in_scope.toFixed(2)}) and not clearly harmless (hazard ${hazardValue.toFixed(2)})`,
 		};
 	}
 
 	// Reported for the audit log and the auto-approve notice; not a gate. Consented egress is not
 	// residual risk, so the number reflects what could still go wrong rather than what the human asked for.
-	const confidence = Math.min(dimensions.in_scope, 1 - hazard);
+	const confidence = Math.min(dimensions.in_scope, 1 - hazardValue);
 	return { decision: "allow", confidence, rationale: `low risk (${dimensionSummary(dimensions)})` };
 }
 
@@ -378,6 +430,8 @@ interface ClassifierLogEntry {
 	decision: ClassifierVerdict["decision"];
 	confidence?: number;
 	dimensions?: ClassifierDimensions;
+	/** The decision table that produced this verdict, one row per condition. */
+	conditions?: ClassifierCondition[];
 	rationale: string;
 	/** Which backend produced the verdict. */
 	backend?: "classifier" | "chat";
@@ -425,6 +479,8 @@ interface ClassifierRun {
 	usage?: { input: number; output: number };
 	/** Per-dimension probabilities, when a classifier model produced them. */
 	dimensions?: ClassifierDimensions;
+	/** The decision table rows, when a classifier model produced them. */
+	conditions?: ClassifierCondition[];
 }
 
 function truncate(value: string, max: number): string {
@@ -517,7 +573,13 @@ async function classifyWithClassifierModel(
 		};
 	}
 
-	return { backend: "classifier", usage, dimensions, verdict: verdictFromDimensions(dimensions, settings) };
+	return {
+		backend: "classifier",
+		usage,
+		dimensions,
+		conditions: describeConditions(dimensions, settings),
+		verdict: verdictFromDimensions(dimensions, settings),
+	};
 }
 
 /** Chat-model fallback: asks for a JSON verdict and parses it tolerantly. */
@@ -623,6 +685,7 @@ export async function classifyPermissionRequest(params: ClassifyPermissionReques
 		decision: run.verdict.decision,
 		confidence: run.verdict.decision === "allow" ? run.verdict.confidence : undefined,
 		dimensions: run.dimensions,
+		conditions: run.conditions,
 		rationale: run.verdict.rationale,
 		backend: run.backend,
 		inputTokens: run.usage?.input,
