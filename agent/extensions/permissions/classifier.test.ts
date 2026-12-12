@@ -1,7 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 import type { ClassifierResult } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
@@ -357,25 +354,39 @@ describe("classifier model backend", () => {
 		expect(verdict).not.toHaveProperty("failed");
 	});
 
-	test("logs the decision table with the verdict", async () => {
-		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-classifier-log-"));
-		const ctx = {
-			...fakeContext(classifierResult({ answers: safeAnswers })),
-			sessionManager: {
-				getBranch: () => [],
-				getSessionId: () => "test-session",
-				getSessionDir: () => dir,
+	test("records the decision table through the recorder", async () => {
+		const recorded: Array<Record<string, unknown>> = [];
+		await classifyPermissionRequest({
+			toolName: "read",
+			input: { path: "src/index.ts" },
+			rule,
+			record: (decision) => recorded.push(decision as unknown as Record<string, unknown>),
+			ctx: fakeContext(classifierResult({ answers: safeAnswers })),
+			settings,
+		});
+
+		expect(recorded).toHaveLength(1);
+		const decision = recorded[0] ?? {};
+		expect(decision.decision).toBe("allow");
+		const conditions = (decision.conditions ?? []) as Array<Record<string, unknown>>;
+		expect(conditions).toHaveLength(4);
+		expect(conditions[0]).toMatchObject({ id: "destructive", side: "at_most", result: "pass" });
+		expect(conditions[3]).toMatchObject({ id: "in_scope", side: "at_least", result: "pass" });
+	});
+
+	test("keeps the verdict when the recorder throws", async () => {
+		const verdict = await classifyPermissionRequest({
+			toolName: "read",
+			input: { path: "src/index.ts" },
+			rule,
+			record: () => {
+				throw new Error("disk full");
 			},
-		} as unknown as ExtensionContext;
+			ctx: fakeContext(classifierResult({ answers: safeAnswers })),
+			settings,
+		});
 
-		await classify(ctx);
-
-		const logPath = path.join(dir, "test-session.permissions-classifier.jsonl");
-		const entry = JSON.parse((await fs.readFile(logPath, "utf8")).trim());
-		expect(entry.decision).toBe("allow");
-		expect(entry.conditions).toHaveLength(4);
-		expect(entry.conditions[0]).toMatchObject({ id: "destructive", side: "at_most", result: "pass" });
-		expect(entry.conditions[3]).toMatchObject({ id: "in_scope", side: "at_least", result: "pass" });
+		expect(verdict.decision).toBe("allow");
 	});
 
 	test("escalates when the classifier call fails", async () => {

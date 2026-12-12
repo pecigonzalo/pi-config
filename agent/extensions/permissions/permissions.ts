@@ -132,17 +132,16 @@
  *   runtime override, by design (a locked-down subagent shouldn't be
  *   defeatable by a casual command).
  *
- *   In auto mode, a rule that resolves to "ask" is first offered to a small
- *   classifier model instead of immediately prompting the human. The
- *   classifier can only ever *skip* the
- *   human prompt (decision: "allow" above the confidence threshold); any
- *   error, timeout, low confidence, or unparseable response always falls
- *   back to the normal human prompt. A small hardcoded escalate list (see
- *   classifier.ts) is checked first and the classifier can never override it
- *   (e.g. `git push`, `rm`, `sudo`, MCP tool calls always ask). Every
- *   classifier verdict is logged per-session to
- *   `<sessionDir>/<sessionId>.permissions-classifier.jsonl`, colocated with
- *   the session transcript, for audit.
+ *   In auto mode, a rule that resolves to "ask" goes to a System One
+ *   model before the human sees it. The classifier can only skip a prompt.
+ *   A verdict of escalate keeps the normal prompt. A call with no answer
+ *   follows `onUnavailable`: `ask` prompts, `deny` blocks with a reason. A
+ *   small hardcoded escalate list (see classifier.ts) is checked first and
+ *   the classifier can never override it (e.g. `git push`, `rm`, `sudo`,
+ *   MCP tool calls always ask). Each decision is a custom session entry with
+ *   `customType` `permissions-classifier`, so it stays with the branch that
+ *   produced it. Read the entries with:
+ *     jq -c 'select(.customType == "permissions-classifier")' <session>.jsonl
  *
  *   {
  *     "agents": { "auto-reviewer": { "mode": "auto" } },
@@ -1706,6 +1705,9 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 	// Only reached for rules that already resolved to "ask" — explicit "allow"/"block" rules and
 	// existing approvals never go through the classifier.
 
+	/** Session entry that holds one classifier decision. */
+	const CLASSIFIER_DECISION_ENTRY = "permissions-classifier";
+
 	interface AutoApproveOutcome {
 		approved: boolean;
 		/** Why the classifier refused to auto-approve, surfaced in the prompt so the human sees it. */
@@ -1761,6 +1763,7 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 			command,
 			parsedCommand,
 			note,
+			record: (decision) => pi.appendEntry(CLASSIFIER_DECISION_ENTRY, decision),
 			ctx,
 			settings: getClassifierSettings(config),
 		});

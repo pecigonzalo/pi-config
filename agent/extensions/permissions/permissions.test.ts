@@ -2855,6 +2855,24 @@ describe("permissions extension sandbox lifecycle", () => {
 		expect(approvalTitles[0]).toContain("auto mode: destructive risk 0.89");
 	});
 
+	it("appends a decision entry for each classified call", async () => {
+		const harness = await createHarness({
+			mode: "auto",
+			approvalSelection: (choices) => choices[0],
+		});
+		await firstToolCall(harness)(
+			{ toolName: "bash", input: { command: "for f in *; do echo $f; done" } },
+			harness.ctx,
+		);
+
+		const decisions = harness.appendedEntries.filter((entry) => entry.customType === "permissions-classifier");
+		expect(decisions).toHaveLength(1);
+		expect(decisions[0]?.data).toMatchObject({
+			decision: "escalate",
+			rationale: "no classifier model: none configured",
+		});
+	});
+
 	it("blocks the call when the classifier has no answer and onUnavailable is deny", async () => {
 		const harness = await createHarness({
 			mode: "auto",

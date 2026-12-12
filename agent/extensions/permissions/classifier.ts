@@ -14,8 +14,6 @@
  * intent, so a bad classification cannot reach them.
  */
 
-import * as fs from "node:fs";
-import * as path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { ClassifierApi, ClassifierContext, ClassifierModel } from "@earendil-works/pi-ai";
 import { dangerReasonForCommandText, dangerReasonForParsedCommand } from "./shell-policy";
@@ -45,6 +43,11 @@ export interface ClassifyPermissionRequestParams {
 	 * context for, such as a command that merely isn't on the sandbox's read-only list.
 	 */
 	note?: string;
+	/**
+	 * Where the decision is recorded. The permissions extension appends a session entry, so a decision
+	 * stays with the branch that produced it. No recorder means no record.
+	 */
+	record?: (decision: ClassifierDecision) => void;
 	ctx: ExtensionContext;
 	settings: ResolvedClassifierSettings;
 }
@@ -285,7 +288,14 @@ function clampConfidence(value: unknown): number {
 
 // ── Audit log (per-session, colocated with the session transcript) ─────────
 
-interface ClassifierLogEntry {
+/**
+ * One decision, stored in the session as a custom entry with `customType` `permissions-classifier`.
+ * The entry does not enter the LLM context, and a fork or a branch keeps the decisions that belong
+ * to it. Read the entries with:
+ *
+ *   jq -c 'select(.customType == "permissions-classifier")' <session>.jsonl
+ */
+interface ClassifierDecision {
 	timestamp: string;
 	toolName: PermissionToolName;
 	command?: string;
@@ -300,26 +310,16 @@ interface ClassifierLogEntry {
 	outputTokens?: number;
 }
 
-function classifierLogPath(ctx: ExtensionContext): string | undefined {
+/**
+ * Records one decision through the caller's recorder. The recorder appends a session entry. A
+ * failure here must never change the permission decision.
+ */
+function recordDecision(params: ClassifyPermissionRequestParams, entry: Omit<ClassifierDecision, "timestamp">): void {
+	if (!params.record) return;
 	try {
-		const sessionId = ctx.sessionManager.getSessionId();
-		const sessionDir = ctx.sessionManager.getSessionDir();
-		if (!sessionId || !sessionDir) return undefined;
-		return path.join(sessionDir, `${sessionId}.permissions-classifier.jsonl`);
+		params.record({ timestamp: new Date().toISOString(), ...entry });
 	} catch {
-		return undefined;
-	}
-}
-
-function logClassifierEvent(ctx: ExtensionContext, entry: Omit<ClassifierLogEntry, "timestamp">): void {
-	const logPath = classifierLogPath(ctx);
-	if (!logPath) return;
-	try {
-		fs.mkdirSync(path.dirname(logPath), { recursive: true });
-		const line: ClassifierLogEntry = { timestamp: new Date().toISOString(), ...entry };
-		fs.appendFileSync(logPath, `${JSON.stringify(line)}\n`);
-	} catch {
-		// Best-effort audit trail; a logging failure must never affect the permission decision.
+		// Best-effort audit trail.
 	}
 }
 
@@ -476,7 +476,7 @@ export async function classifyPermissionRequest(params: ClassifyPermissionReques
 			: undefined;
 	const run = await runClassifier(model, params);
 
-	logClassifierEvent(ctx, {
+	recordDecision(params, {
 		toolName,
 		command,
 		ruleReason: rule.reason,
