@@ -24,7 +24,7 @@ export const memoryTool = defineTool({
 		"Nothing worth saving is a valid result. Do not add an entry to look productive.",
 	],
 	parameters: MemoryMutationParams,
-	annotations: { readOnlyHint: false, openWorldHint: false },
+	annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
 	outputSchema: MemoryDetailsSchema,
 	renderCall(args, theme) {
 		return renderCallLine("memory", memoryCallSummary(args as MemoryMutation), theme);
