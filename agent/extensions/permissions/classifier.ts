@@ -145,7 +145,7 @@ function dimensionSummary(dimensions: ClassifierDimensions): string {
 	return DIMENSION_ORDER.map((id) => `${id}=${dimensions[id].toFixed(2)}`).join(" ");
 }
 
-/** One row of the decision table, in the form the audit log records it. */
+/** One row of the decision table, as the decision record stores it. */
 export interface ClassifierCondition {
 	/** `hazard` and `unrequested_egress` are combined rows. The others are model answers. */
 	id: "destructive" | "unrequested_egress" | "hazard" | "in_scope";
@@ -171,8 +171,8 @@ function condition(
 }
 
 /**
- * Builds the decision table. The verdict and the audit log both use this list, so the logged rows
- * always match the rows that decided. A person can read one row and argue with one threshold.
+ * Builds the decision table. The verdict and the decision record both use this list, so the saved
+ * rows always match the rows that decided. A person can read one row and argue with one threshold.
  *
  *   destructive          hazard from data loss or history rewrite, at most `riskThreshold`
  *   unrequested_egress   `sensitive` weighted by missing consent, at most `riskThreshold`
@@ -205,7 +205,7 @@ export function describeConditions(
  * even when the model is unsure it was asked for. What scope changes is how much hazard is
  * tolerated. A step the human asked for may carry some risk. One they did not must be harmless.
  *
- * The rows come from `describeConditions`, so the audit log records the same table that decided.
+ * The rows come from `describeConditions`, so the decision record holds the same table that decided.
  * The thresholds are the System One band: 0.7 reads as yes, 0.3 as no, and `harmlessThreshold` sits
  * at the edge of "clearly no" hazard.
  */
@@ -231,7 +231,7 @@ export function verdictFromDimensions(
 		};
 	}
 
-	// Reported for the audit log and the auto-approve notice; not a gate. Consented egress is not
+	// Reported in the decision record and the auto-approve notice; not a gate. Consented egress is not
 	// residual risk, so the number reflects what could still go wrong rather than what the human asked for.
 	const confidence = Math.min(dimensions.in_scope, 1 - hazard.probability);
 	return { decision: "allow", confidence, rationale: `low risk (${dimensionSummary(dimensions)})` };
@@ -319,7 +319,7 @@ function recordDecision(params: ClassifyPermissionRequestParams, entry: Omit<Cla
 	try {
 		params.record({ timestamp: new Date().toISOString(), ...entry });
 	} catch {
-		// Best-effort audit trail.
+		// Best effort. A record failure must not change the decision.
 	}
 }
 
