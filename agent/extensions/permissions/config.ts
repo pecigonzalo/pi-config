@@ -486,6 +486,7 @@ const DEFAULT_CLASSIFIER_SETTINGS: ResolvedClassifierSettings = {
 	riskThreshold: 0.3,
 	harmlessThreshold: 0.1,
 	scopeThreshold: 0.7,
+	onUnavailable: "ask",
 	historyTurns: 6,
 	timeoutMs: 8000,
 	maxTokens: 300,
@@ -496,7 +497,9 @@ const DEFAULT_CLASSIFIER_SETTINGS: ResolvedClassifierSettings = {
  * `policy.mode === "auto"` — these settings have no effect otherwise.
  */
 export function getClassifierSettings(config: PermissionsConfig): ResolvedClassifierSettings {
-	return { ...DEFAULT_CLASSIFIER_SETTINGS, ...config.classifier };
+	const settings = { ...DEFAULT_CLASSIFIER_SETTINGS, ...config.classifier };
+	// The config comes from a file, so keep this value valid. A typo must not turn into a block policy.
+	return { ...settings, onUnavailable: settings.onUnavailable === "deny" ? "deny" : "ask" };
 }
 
 const DEFAULT_ANNOTATION_POLICY: ResolvedAnnotationPolicySettings = {

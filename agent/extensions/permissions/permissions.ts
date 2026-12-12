@@ -154,6 +154,7 @@
  *       "riskThreshold": 0.3,
  *       "harmlessThreshold": 0.1,
  *       "scopeThreshold": 0.7,
+ *       "onUnavailable": "ask",
  *       "historyTurns": 6,
  *       "timeoutMs": 8000
  *     }
@@ -167,7 +168,9 @@
  *   whatever the scope, and at or above `harmlessThreshold` it escalates unless the request is
  *   clearly in scope. Being out of scope never escalates a call that is provably harmless.
  *   `confidenceThreshold` applies to the chat fallback, whose JSON verdict carries its own
- *   confidence. The audit log records every probability for tuning.
+ *   confidence. `onUnavailable` decides what happens when the classifier gives no answer: `ask`
+ *   prompts the human, `deny` blocks the call and tells the agent to try another route. The audit
+ *   log records every probability for tuning.
  *
  * Annotation default ("annotations" config section):
  *   A tool that no rule classifies gets one last check against its declared tool annotations
@@ -1719,6 +1722,25 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 		approved: boolean;
 		/** Why the classifier refused to auto-approve, surfaced in the prompt so the human sees it. */
 		escalatedBy?: string;
+		/** True when the classifier gave no answer, so the operator's onUnavailable rule applies. */
+		failed?: boolean;
+	}
+
+	/**
+	 * Returns a block result when the classifier gave no answer and the operator chose to deny in that
+	 * case. A deny tells the agent to try a different approach. It does not tell the agent the call is
+	 * unsafe, because nothing judged the call. A param run has no prompt, so a deny lets the turn
+	 * continue on another route.
+	 */
+	function unavailableClassifierDecision(
+		auto: AutoApproveOutcome,
+		ctx: ExtensionContext,
+	): PermissionDecision | undefined {
+		if (!auto.failed) return undefined;
+		if (getClassifierSettings(config).onUnavailable !== "deny") return undefined;
+		const reason = `Auto mode has no classifier answer (${auto.escalatedBy ?? "no answer"}). The policy blocks calls it cannot judge. Try a different approach.`;
+		if (ctx.hasUI) ctx.ui.notify(`🚫 ${reason}`, "warning");
+		return blockPermission(reason);
 	}
 
 	/**
@@ -1754,7 +1776,9 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 			ctx,
 			settings: getClassifierSettings(config),
 		});
-		if (verdict.decision !== "allow") return { approved: false, escalatedBy: verdict.rationale };
+		if (verdict.decision !== "allow") {
+			return { approved: false, escalatedBy: verdict.rationale, failed: verdict.failed === true };
+		}
 		if (ctx.hasUI) {
 			ctx.ui.notify(
 				`✓ Auto-approved ${toolName} (${verdict.confidence.toFixed(2)}): ${verdict.rationale}`,
@@ -1884,6 +1908,8 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 						note,
 					);
 			if (auto.approved) return ALLOW_PERMISSION;
+			const unavailable = unavailableClassifierDecision(auto, ctx);
+			if (unavailable) return unavailable;
 			return askPermission(
 				"bash",
 				input,
@@ -1916,6 +1942,8 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 						note,
 					);
 					if (auto.approved) return ALLOW_PERMISSION;
+					const unavailable = unavailableClassifierDecision(auto, ctx);
+					if (unavailable) return unavailable;
 					return askPermission(
 						"bash",
 						input,
@@ -2111,6 +2139,8 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 				}
 				const auto = await maybeAutoApprove(toolName, input, rule, undefined, policy.mode, ctx);
 				if (auto.approved) return ALLOW_PERMISSION;
+				const unavailable = unavailableClassifierDecision(auto, ctx);
+				if (unavailable) return unavailable;
 				return askPermission(
 					toolName,
 					input,
@@ -2188,6 +2218,8 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 				const syntheticRule: Rule = { tool: toolName, action: "ask", reason: `Unclassified tool ${reason}` };
 				const auto = await maybeAutoApprove(toolName, input, syntheticRule, undefined, policy.mode, ctx);
 				if (auto.approved) return ALLOW_PERMISSION;
+				const unavailable = unavailableClassifierDecision(auto, ctx);
+				if (unavailable) return unavailable;
 				return askPermission(
 					toolName,
 					input,

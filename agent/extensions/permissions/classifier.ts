@@ -30,7 +30,11 @@ import { isMcpToolName } from "./shared";
 
 export type ClassifierVerdict =
 	| { decision: "allow"; confidence: number; rationale: string }
-	| { decision: "escalate"; rationale: string };
+	/**
+	 * `failed` separates "the model gave a verdict of escalate" from "the model gave no answer".
+	 * The operator can treat a missing answer as a deny; a real verdict goes to the human prompt.
+	 */
+	| { decision: "escalate"; rationale: string; failed?: boolean };
 
 export interface ClassifyPermissionRequestParams {
 	toolName: PermissionToolName;
@@ -411,8 +415,8 @@ function withTimeout(signal: AbortSignal | undefined, timeoutMs: number): AbortS
 	return signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
 }
 
-function escalate(rationale: string): ClassifierVerdict {
-	return { decision: "escalate", rationale };
+function escalate(rationale: string, failed = false): ClassifierVerdict {
+	return failed ? { decision: "escalate", rationale, failed: true } : { decision: "escalate", rationale };
 }
 
 interface ClassifierRun {
@@ -491,7 +495,7 @@ async function classifyWithClassifierModel(
 		return {
 			backend: "classifier",
 			usage,
-			verdict: escalate(result.errorMessage ?? `classifier stopped with ${result.stopReason}`),
+			verdict: escalate(result.errorMessage ?? `classifier stopped with ${result.stopReason}`, true),
 		};
 	}
 
@@ -509,7 +513,7 @@ async function classifyWithClassifierModel(
 		return {
 			backend: "classifier",
 			usage,
-			verdict: escalate(`classifier returned no answer for ${missing.join(", ")}`),
+			verdict: escalate(`classifier returned no answer for ${missing.join(", ")}`, true),
 		};
 	}
 
@@ -526,7 +530,7 @@ async function classifyWithChatModel(
 	if (!model) {
 		return {
 			backend: "chat",
-			verdict: escalate(`classifier model unavailable: ${settings.provider}/${settings.model}`),
+			verdict: escalate(`classifier model unavailable: ${settings.provider}/${settings.model}`, true),
 		};
 	}
 
@@ -537,10 +541,10 @@ async function classifyWithChatModel(
 		import("@earendil-works/pi-ai/compat"),
 	]);
 	if (!auth.ok || !auth.apiKey) {
-		return { backend: "chat", verdict: escalate("classifier auth unavailable") };
+		return { backend: "chat", verdict: escalate("classifier auth unavailable", true) };
 	}
 	if (typeof complete !== "function") {
-		return { backend: "chat", verdict: escalate("classifier completion API unavailable") };
+		return { backend: "chat", verdict: escalate("classifier completion API unavailable", true) };
 	}
 
 	const prompt = buildClassifierPrompt(toolName, input, rule, command, recentContext);
@@ -570,7 +574,7 @@ async function classifyWithChatModel(
 		.join("\n");
 
 	const verdict = parseClassifierVerdict(text);
-	if (!verdict) return { backend: "chat", verdict: escalate("classifier response unparseable") };
+	if (!verdict) return { backend: "chat", verdict: escalate("classifier response unparseable", true) };
 	if (verdict.decision === "allow" && verdict.confidence < settings.confidenceThreshold) {
 		return {
 			backend: "chat",
@@ -605,7 +609,10 @@ export async function classifyPermissionRequest(params: ClassifyPermissionReques
 	} catch (error) {
 		run = {
 			backend: "chat",
-			verdict: escalate(`classifier call failed: ${error instanceof Error ? error.message : String(error)}`),
+			verdict: escalate(
+				`classifier call failed: ${error instanceof Error ? error.message : String(error)}`,
+				true,
+			),
 		};
 	}
 

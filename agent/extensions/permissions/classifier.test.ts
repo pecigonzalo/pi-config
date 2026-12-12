@@ -19,6 +19,7 @@ const settings: ResolvedClassifierSettings = {
 	riskThreshold: 0.3,
 	harmlessThreshold: 0.1,
 	scopeThreshold: 0.7,
+	onUnavailable: "ask",
 	historyTurns: 0,
 	timeoutMs: 1_000,
 	maxTokens: 100,
@@ -304,6 +305,7 @@ describe("classifier model backend", () => {
 		expect(verdict).toEqual({
 			decision: "escalate",
 			rationale: "classifier returned no answer for requested_egress, destructive, sensitive",
+			failed: true,
 		});
 	});
 
@@ -318,7 +320,11 @@ describe("classifier model backend", () => {
 				}),
 			),
 		);
-		expect(verdict).toEqual({ decision: "escalate", rationale: "classifier returned no answer for sensitive" });
+		expect(verdict).toEqual({
+			decision: "escalate",
+			rationale: "classifier returned no answer for sensitive",
+			failed: true,
+		});
 	});
 
 	test("sends one bool question per dimension alongside a state without conversation history", async () => {
@@ -380,11 +386,19 @@ describe("classifier model backend", () => {
 		}
 	});
 
+	test("marks a real hazard verdict as decided, not as a failure", async () => {
+		const verdict = await classify(
+			fakeContext(classifierResult({ answers: { ...safeAnswers, destructive: boolAnswer(0.62) } })),
+		);
+		expect(verdict.decision).toBe("escalate");
+		expect(verdict).not.toHaveProperty("failed");
+	});
+
 	test("escalates when the classifier call fails", async () => {
 		const verdict = await classify(
 			fakeContext(classifierResult({ stopReason: "error", errorMessage: "typesafe returned 429" })),
 		);
-		expect(verdict).toEqual({ decision: "escalate", rationale: "typesafe returned 429" });
+		expect(verdict).toEqual({ decision: "escalate", rationale: "typesafe returned 429", failed: true });
 	});
 
 	test("falls back to the chat model path when no classifier model exists", async () => {
@@ -392,6 +406,7 @@ describe("classifier model backend", () => {
 		expect(verdict).toEqual({
 			decision: "escalate",
 			rationale: "classifier model unavailable: opencode-go/jev-1.14",
+			failed: true,
 		});
 	});
 });

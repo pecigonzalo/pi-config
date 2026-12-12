@@ -689,6 +689,16 @@ describe("auto mode", () => {
 		expect(settings.confidenceThreshold).toBe(0.9);
 		expect(settings.riskThreshold).toBe(0.3);
 		expect(settings.scopeThreshold).toBe(0.7);
+		expect(settings.onUnavailable).toBe("ask");
+	});
+
+	it("keeps only the two valid onUnavailable values", () => {
+		expect(configModule.getClassifierSettings({ classifier: { onUnavailable: "deny" } }).onUnavailable).toBe(
+			"deny",
+		);
+		expect(
+			configModule.getClassifierSettings({ classifier: { onUnavailable: "nonsense" as "ask" } }).onUnavailable,
+		).toBe("ask");
 	});
 
 	it("merges explicit classifier overrides over the defaults", () => {
@@ -2845,6 +2855,39 @@ describe("permissions extension sandbox lifecycle", () => {
 
 		expect(approvalTitles).toHaveLength(1);
 		expect(approvalTitles[0]).toContain("auto mode: destructive risk 0.89");
+	});
+
+	it("blocks the call when the classifier has no answer and onUnavailable is deny", async () => {
+		const harness = await createHarness({
+			mode: "auto",
+			config: { classifier: { onUnavailable: "deny" } },
+			classifyPermissionRequest: async () => ({ decision: "escalate", rationale: "timeout", failed: true }),
+		});
+		const result = await firstToolCall(harness)(
+			{ toolName: "bash", input: { command: "for f in *; do echo $f; done" } },
+			harness.ctx,
+		);
+
+		expect(result).toMatchObject({ block: true });
+		expect((result as { reason: string }).reason).toContain("no classifier answer");
+	});
+
+	it("still prompts when the classifier gives a real verdict and onUnavailable is deny", async () => {
+		const approvalTitles: string[] = [];
+		const harness = await createHarness({
+			mode: "auto",
+			approvalTitles,
+			approvalSelection: (choices) => choices[0],
+			config: { classifier: { onUnavailable: "deny" } },
+			classifyPermissionRequest: async () => ({ decision: "escalate", rationale: "destructive risk 0.92" }),
+		});
+		await firstToolCall(harness)(
+			{ toolName: "bash", input: { command: "for f in *; do echo $f; done" } },
+			harness.ctx,
+		);
+
+		expect(approvalTitles).toHaveLength(1);
+		expect(approvalTitles[0]).toContain("destructive risk 0.92");
 	});
 
 	it("clears the session mode override on a new session", async () => {

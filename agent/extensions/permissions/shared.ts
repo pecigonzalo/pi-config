@@ -118,6 +118,12 @@ export interface ClassifierSettings {
 	 */
 	scopeThreshold?: number;
 	/** How many recent session entries to include as context for the classifier. */
+	/**
+	 * What to do when the classifier gives no answer: a timeout, an error, a missing model, or an
+	 * unreadable response. `ask` prompts the human. `deny` blocks the call with a reason, which suits
+	 * runs with no UI. Defaults to `ask`.
+	 */
+	onUnavailable?: "ask" | "deny";
 	historyTurns?: number;
 	/** Hard timeout for the classifier call; a timeout always escalates. */
 	timeoutMs?: number;
@@ -133,6 +139,7 @@ export interface ResolvedClassifierSettings {
 	riskThreshold: number;
 	harmlessThreshold: number;
 	scopeThreshold: number;
+	onUnavailable: "ask" | "deny";
 	historyTurns: number;
 	timeoutMs: number;
 	maxTokens: number;

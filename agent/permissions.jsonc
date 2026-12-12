@@ -358,5 +358,8 @@
     "harmlessThreshold": 0.1,
     // A step above `harmlessThreshold` also escalates when the request is less than this clear.
     "scopeThreshold": 0.7,
+    // "ask" prompts you when the classifier has no answer. "deny" blocks the call instead,
+    // which suits a run with no UI.
+    "onUnavailable": "ask",
   },
 }
