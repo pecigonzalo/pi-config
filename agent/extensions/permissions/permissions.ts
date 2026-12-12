@@ -209,7 +209,7 @@ import {
 	getAgentDir,
 	isToolCallEventType,
 } from "@earendil-works/pi-coding-agent";
-import { matchesKey, Key, Text, Box } from "@earendil-works/pi-tui";
+import { matchesKey, Key, Text } from "@earendil-works/pi-tui";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -217,7 +217,7 @@ import { activePolicy, getAnnotationPolicy, getClassifierSettings, loadConfig, r
 import { writeApprovalFileAtomic } from "./approval-store";
 import { findBashEnvPathHit } from "./bash-env-paths";
 import { classifyPermissionRequest as classifyPermissionRequestDefault, CLASSIFIER_DECISION_ENTRY } from "./classifier";
-import type { ClassifierDecision } from "./classifier";
+import { renderDecision } from "./decision-renderer";
 import {
 	approvalsCoverBash,
 	approvalsCoverBashCommand,
@@ -422,39 +422,7 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 	});
 
 	// Draw each decision where it happened. The entry holds no LLM context; this is the operator view.
-	pi.registerEntryRenderer(CLASSIFIER_DECISION_ENTRY, (entry, { expanded }, theme) => {
-		const decision = entry.data as ClassifierDecision | undefined;
-		const box = new Box(0, 0);
-		if (!decision) {
-			box.addChild(new Text(theme.fg("dim", "auto mode decision")));
-			return box;
-		}
-		const approved = decision.decision === "allow";
-		const icon = approved ? theme.fg("success", "✓") : theme.fg("warning", "⚠");
-		const verdict = approved
-			? theme.fg("success", `allow ${(decision.confidence ?? 0).toFixed(2)}`)
-			: theme.fg("warning", "escalate");
-		box.addChild(new Text(`${icon} ${theme.bold("auto mode")} ${verdict} ${theme.fg("dim", decision.rationale)}`));
-		if (expanded) {
-			if (decision.command) {
-				const firstLine = decision.command.split("\n")[0] ?? "";
-				box.addChild(new Text(theme.fg("dim", `command: ${firstLine.slice(0, 120)}`)));
-			}
-			for (const row of decision.conditions ?? []) {
-				const comparison = row.side === "at_least" ? ">=" : "<";
-				const cleared = row.clearedBy ? ` (cleared by ${row.clearedBy})` : "";
-				box.addChild(
-					new Text(
-						theme.fg(
-							row.result === "pass" ? "dim" : "warning",
-							`${row.id} p=${row.probability.toFixed(2)} ${comparison} ${row.threshold} ${row.result}${cleared}`,
-						),
-					),
-				);
-			}
-		}
-		return box;
-	});
+	pi.registerEntryRenderer(CLASSIFIER_DECISION_ENTRY, renderDecision);
 
 	const bashToolTemplate = createBashToolDefinition(process.cwd());
 	let sandboxRuntime: SandboxRuntimeAdapter | undefined;
@@ -1803,12 +1771,7 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 		if (verdict.decision !== "allow") {
 			return { approved: false, escalatedBy: verdict.rationale, failed: verdict.failed === true };
 		}
-		if (ctx.hasUI) {
-			ctx.ui.notify(
-				`✓ Auto-approved ${toolName} (${verdict.confidence.toFixed(2)}): ${verdict.rationale}`,
-				"info",
-			);
-		}
+		// The decision entry draws the outcome in the transcript, so a notify would say it twice.
 		return { approved: true };
 	}
 

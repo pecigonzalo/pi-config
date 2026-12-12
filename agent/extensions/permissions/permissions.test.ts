@@ -2828,10 +2828,8 @@ describe("permissions extension sandbox lifecycle", () => {
 	});
 
 	it("still asks the classifier about a shell segment that escapes the sandbox-wide allow", async () => {
-		const notifications: string[] = [];
 		const harness = await createHarness({
 			mode: "auto",
-			notifications,
 			classifyPermissionRequest: async () => ({
 				decision: "allow",
 				confidence: 0.97,
@@ -2844,8 +2842,6 @@ describe("permissions extension sandbox lifecycle", () => {
 			harness.ctx,
 		);
 		expect(result).toBeUndefined(); // classifier approved it
-
-		expect(notifications).toContain("✓ Auto-approved bash (0.97): matches the requested build step");
 	});
 
 	it("names the deciding dimension in the prompt when the classifier escalates", async () => {
