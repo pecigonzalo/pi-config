@@ -125,7 +125,7 @@ describe("skill-preservation helpers", () => {
 		]);
 		expect(note).toContain("incident-response: /repo/.pi/skills/incident-response/SKILL.md");
 		expect(note).toContain('skill(name: "...")');
-		expect(note).toContain('read(path: "...")');
+		expect(note).not.toContain("read(path:");
 	});
 });
 

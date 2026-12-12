@@ -286,7 +286,7 @@ function buildSkillPreservationNotice(skills: SkillRecord[]): string {
 		"",
 		"---",
 		"**Skill Preservation Notice**: Skills used before the last compaction may still be relevant.",
-		'Reload them if needed using `skill(name: "...")` or `read(path: "...")`:',
+		'Reload them with `skill(name: "...")` if they are still relevant:',
 		...lines,
 		"---",
 	].join("\n");
