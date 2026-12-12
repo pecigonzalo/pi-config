@@ -1,0 +1,3 @@
+# Tests run offline. agent/offline-tests.ts makes any network call fail.
+[test]
+preload = ["./agent/offline-tests.ts"]
