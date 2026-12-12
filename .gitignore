@@ -2,6 +2,7 @@
 agent/models-store.json
 .pi/**/*
 agent/trust.json
+agent/memory/
 agent/permissions-approvals.json
 agent/auth.json
 agent/mcp-auth.json
