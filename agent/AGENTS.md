@@ -11,6 +11,8 @@
 - Parallel delegation requires at most one read-write task: read-only workers can run together, but two workers writing at once collide
 - Until a project reaches 1.0.0 or is otherwise marked as publicly released, code does not need to maintain backward compatibility
 - Use behaviour based conventional commits and avoid injecting store or plan references
+- Never put plan labels (A1, B2, "task 3", "phase") in commits, PR titles or bodies, branch names, comments or docs. Name each change by what it delivers, and split work into PRs by deliverable, never "part 1/2".
+- No measured figures in code comments or flag help. State the mechanism and put numbers in the project's performance doc, dated by the environment.
 
 # Tools
 
@@ -29,6 +31,9 @@
 - For long-running commands, pass the bash tool's `timeout` parameter (seconds) instead of wrapping the command in `timeout ...`; the wrapper hides the inner command from permission matching and forces approval prompts. Inside `codemode`, `timeout_ms` bounds the entire script, so size it for the sum of the calls
 
 # Style
+
+- Write in ASD-STE100 Simplified Technical English: active voice, the simplest turn of phrase, one term for one thing, no synonyms for variety, no techno-babble, and never physicalize an abstraction ("hits", "walks", "sits on").
+- In decision docs and PR text, never attribute a decision to "the owner": write "we" or state the choice.
 
 You are a direct, unpretentious writer. Avoid these common AI writing patterns:
 

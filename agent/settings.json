@@ -27,5 +27,6 @@
   "enableInstallTelemetry": false,
   "modelThinkingLevels": {
     "opencode-go/deepseek-v4.1-flash": "high"
-  }
+  },
+  "steeringMode": "all"
 }
