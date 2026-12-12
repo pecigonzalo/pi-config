@@ -288,14 +288,17 @@ function clampConfidence(value: unknown): number {
 
 // ── Audit log (per-session, colocated with the session transcript) ─────────
 
+/** Session entry that holds one classifier decision. */
+export const CLASSIFIER_DECISION_ENTRY = "permissions-classifier";
+
 /**
- * One decision, stored in the session as a custom entry with `customType` `permissions-classifier`.
- * The entry does not enter the LLM context, and a fork or a branch keeps the decisions that belong
- * to it. Read the entries with:
+ * One decision, stored in the session as a custom entry with `customType`
+ * `permissions-classifier`. The entry does not enter the LLM context, and a fork or a branch keeps
+ * the decisions that belong to it. Read the entries with:
  *
- *   jq -c 'select(.customType == "permissions-classifier")' <session>.jsonl
+ *   jq -c 'select(.customType == "permissions-classifier") | .data' <session>.jsonl
  */
-interface ClassifierDecision {
+export interface ClassifierDecision {
 	timestamp: string;
 	toolName: PermissionToolName;
 	command?: string;

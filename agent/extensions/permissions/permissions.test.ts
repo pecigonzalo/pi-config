@@ -1944,12 +1944,18 @@ describe("permissions extension sandbox lifecycle", () => {
 			Array<(event: unknown, ctx: ExtensionContext) => Promise<unknown> | unknown>
 		>();
 		const registeredFlags: string[] = [];
+		const registeredRenderers: string[] = [];
+		const entryRenderers = new Map<string, unknown>();
 		const appendedEntries: Array<{ customType: string; data?: unknown }> = [];
 		const statusUpdates: Array<string | undefined> = [];
 		const emittedEvents: Array<{ channel: string; data: unknown }> = [];
 		const pi = {
 			registerFlag: (name: string) => {
 				registeredFlags.push(name);
+			},
+			registerEntryRenderer: (customType: string, renderer: unknown) => {
+				registeredRenderers.push(customType);
+				entryRenderers.set(customType, renderer);
 			},
 			appendEntry: (customType: string, data?: unknown) => {
 				appendedEntries.push({ customType, data });
@@ -2020,6 +2026,8 @@ describe("permissions extension sandbox lifecycle", () => {
 			commands,
 			handlers,
 			registeredFlags,
+			registeredRenderers,
+			entryRenderers,
 			appendedEntries,
 			statusUpdates,
 			emittedEvents,
@@ -2853,6 +2861,44 @@ describe("permissions extension sandbox lifecycle", () => {
 
 		expect(approvalTitles).toHaveLength(1);
 		expect(approvalTitles[0]).toContain("auto mode: destructive risk 0.89");
+	});
+
+	it("registers a renderer for the decision entry", async () => {
+		const harness = await createHarness({ mode: "workspace-write" });
+		expect(harness.registeredRenderers).toContain("permissions-classifier");
+	});
+
+	it("renders a decision entry in compact and expanded form", async () => {
+		const harness = await createHarness({ mode: "workspace-write" });
+		const renderer = harness.entryRenderers.get("permissions-classifier") as
+			| ((entry: unknown, options: { expanded: boolean }, theme: unknown) => unknown)
+			| undefined;
+		expect(renderer).toBeDefined();
+
+		const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
+		const entry = {
+			data: {
+				decision: "allow",
+				confidence: 0.93,
+				rationale: "low risk (in_scope=0.93)",
+				toolName: "bash",
+				command: "cp README.md README.md.bak",
+				conditions: [
+					{ id: "destructive", probability: 0.05, threshold: 0.3, side: "at_most", result: "pass" },
+					{
+						id: "hazard",
+						probability: 0.2,
+						threshold: 0.1,
+						side: "at_most",
+						result: "fail",
+						clearedBy: "in_scope",
+					},
+				],
+			},
+		};
+
+		expect(renderer?.(entry, { expanded: false }, theme)).toBeDefined();
+		expect(renderer?.(entry, { expanded: true }, theme)).toBeDefined();
 	});
 
 	it("appends a decision entry for each classified call", async () => {
