@@ -428,6 +428,23 @@ function truncate(value: string, max: number): string {
 }
 
 /**
+ * Input fields that hold file text or code. The classifier needs the target path, not the text.
+ * The state replaces these values with a size marker before the state leaves the process.
+ * Without this, a write of a file with a secret value sends the secret to the provider.
+ */
+const OMITTED_INPUT_FIELDS = new Set(["content", "oldText", "newText", "code", "diff", "patch"]);
+
+/** Tool input for the state, with file text and code replaced by a size marker. */
+function stateToolInput(input: PermissionToolInput): string {
+	const safe: Record<string, unknown> = {};
+	for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+		safe[key] =
+			OMITTED_INPUT_FIELDS.has(key) && typeof value === "string" ? `<omitted ${value.length} chars>` : value;
+	}
+	return truncate(JSON.stringify(safe) ?? "", 2000);
+}
+
+/**
  * Every classifier state value is a string so the payload stays JSON-serializable. The state holds
  * only what a person needs to answer the questions: the human's own messages, why the rule asked, and
  * the call itself. Conversation history is deliberately absent — a field added for one question
@@ -446,7 +463,7 @@ function classifierState(
 		human_messages: humanMessages || "(no request captured)",
 		rule_note: rule.reason ?? note ?? "(none)",
 		command: command ?? "(none)",
-		tool_input: truncate(JSON.stringify(input) ?? "", 2000),
+		tool_input: stateToolInput(input),
 	};
 }
 

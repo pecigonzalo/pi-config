@@ -356,6 +356,30 @@ describe("classifier model backend", () => {
 		expect(seen?.state?.rule_note).toBe("Unapproved shell segment: cmp a b");
 	});
 
+	test("replaces file text and code in the state with a size marker", async () => {
+		const cases = [
+			{ toolName: "write" as const, input: { path: "src/index.ts", content: "const secret = 'sk-live-123'" } },
+			{ toolName: "edit" as const, input: { path: "src/index.ts", oldText: "a", newText: "sk-live-123" } },
+			{ toolName: "codemode" as const, input: { code: "await tools.bash({ command: 'rm -rf build' })" } },
+		];
+		for (const testCase of cases) {
+			let seen: { state?: Record<string, string> } | undefined;
+			await classifyPermissionRequest({
+				toolName: testCase.toolName,
+				input: testCase.input,
+				rule,
+				ctx: fakeContext(classifierResult({ answers: safeAnswers }), true, (context) => {
+					seen = context as typeof seen;
+				}),
+				settings,
+			});
+			const toolInput = seen?.state?.tool_input ?? "";
+			expect(toolInput).not.toContain("sk-live-123");
+			expect(toolInput).not.toContain("rm -rf build");
+			expect(toolInput).toContain("omitted");
+		}
+	});
+
 	test("escalates when the classifier call fails", async () => {
 		const verdict = await classify(
 			fakeContext(classifierResult({ stopReason: "error", errorMessage: "typesafe returned 429" })),
