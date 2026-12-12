@@ -217,15 +217,7 @@ import { matchesKey, Key, Text } from "@earendil-works/pi-tui";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-	activePolicy,
-	getAnnotationPolicy,
-	getClassifierSettings,
-	loadConfig,
-	mergeDefaultConfig,
-	readJsonFile,
-	resolveProtectedResources,
-} from "./config";
+import { activePolicy, getAnnotationPolicy, getClassifierSettings, loadConfig, readJsonFile } from "./config";
 import { writeApprovalFileAtomic } from "./approval-store";
 import { findBashEnvPathHit } from "./bash-env-paths";
 import { classifyPermissionRequest as classifyPermissionRequestDefault } from "./classifier";
@@ -252,7 +244,6 @@ import {
 	getPathInput,
 	isWorkspaceReadExempt,
 	matchRule,
-	isPathOutsideCwd,
 } from "./matching";
 import {
 	canAutoApproveParsedBash,

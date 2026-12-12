@@ -2,7 +2,6 @@ import { bashPrefixMatchesCommand, pathMatchesPrefix } from "./matching";
 import type {
 	ApprovalFile,
 	ApprovalRecord,
-	ApprovalsSettings,
 	PermissionToolName,
 	RuleToolName,
 	PermissionsConfig,

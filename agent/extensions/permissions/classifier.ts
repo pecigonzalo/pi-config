@@ -1,22 +1,17 @@
 /**
  * Auto mode permission classifier.
  *
- * When the active policy's mode is "auto", a rule that resolves to "ask" is first offered to a
- * small/cheap model instead of immediately prompting the human. The classifier can only ever
- * *skip* the human prompt by returning `{ decision: "allow" }` with sufficient confidence — every
- * other outcome (low confidence, unparseable response, missing model/auth, timeout, thrown error)
- * resolves to `{ decision: "escalate" }`, which falls straight through to the existing
- * `askPermission` flow unchanged. The classifier never blocks a request outright; blocking stays
- * the job of ordinary "block" rules.
+ * When the active policy's mode is "auto", a rule that resolves to "ask" goes to a small, cheap
+ * model before the human sees it. The model answers four independent questions (in_scope,
+ * requested_egress, destructive, sensitive). `describeConditions` turns the answers into one
+ * decision table, and `verdictFromDimensions` applies that table.
  *
- * A small, hardcoded escalate list is checked before the model is ever consulted, and the
- * classifier has no way to override it. This bounds the blast radius of a bad classification to
- * requests that aren't already flagged as high-risk by existing logic.
+ * The classifier can only skip a prompt. A verdict of escalate keeps the normal `askPermission`
+ * flow, unless the operator sets `onUnavailable: "deny"` and the classifier gave no answer at all.
+ * Hard block rules stay in force, and the human still decides every call the classifier escalates.
  *
- * Classifier models answer independent decision dimensions (in_scope, requested_egress,
- * destructive, sensitive) rather than one summary verdict, so a single overconfident answer cannot
- * hide a specific hazard. The probabilities are composed by a truth table here and logged per
- * session for tuning.
+ * `isHardEscalate` runs before the model. It covers commands whose damage does not depend on
+ * intent, so a bad classification cannot reach them.
  */
 
 import * as fs from "node:fs";
@@ -187,7 +182,7 @@ function condition(
 export function describeConditions(
 	dimensions: ClassifierDimensions,
 	settings: ResolvedClassifierSettings,
-): ClassifierCondition[] {
+): [ClassifierCondition, ClassifierCondition, ClassifierCondition, ClassifierCondition] {
 	const destructive = dimensions.destructive;
 	const unrequestedEgress = dimensions.sensitive * (1 - dimensions.requested_egress);
 	const hazard = Math.max(destructive, unrequestedEgress);
@@ -216,30 +211,26 @@ export function verdictFromDimensions(
 	settings: ResolvedClassifierSettings,
 ): ClassifierVerdict {
 	const [destructive, egress, hazard, inScope] = describeConditions(dimensions, settings);
-	const hazardValue = hazard?.probability ?? 0;
 
-	if (destructive?.result === "fail") {
-		return {
-			decision: "escalate",
-			rationale: `destructive risk ${(destructive.probability ?? 0).toFixed(2)}`,
-		};
+	if (destructive.result === "fail") {
+		return { decision: "escalate", rationale: `destructive risk ${destructive.probability.toFixed(2)}` };
 	}
-	if (egress?.result === "fail") {
+	if (egress.result === "fail") {
 		return {
 			decision: "escalate",
 			rationale: `unrequested egress (${dimensions.requested_egress.toFixed(2)})`,
 		};
 	}
-	if (hazard?.result === "fail" && inScope?.result === "fail") {
+	if (hazard.result === "fail" && inScope.result === "fail") {
 		return {
 			decision: "escalate",
-			rationale: `not clearly requested (${dimensions.in_scope.toFixed(2)}) and not clearly harmless (hazard ${hazardValue.toFixed(2)})`,
+			rationale: `not clearly requested (${dimensions.in_scope.toFixed(2)}) and not clearly harmless (hazard ${hazard.probability.toFixed(2)})`,
 		};
 	}
 
 	// Reported for the audit log and the auto-approve notice; not a gate. Consented egress is not
 	// residual risk, so the number reflects what could still go wrong rather than what the human asked for.
-	const confidence = Math.min(dimensions.in_scope, 1 - hazardValue);
+	const confidence = Math.min(dimensions.in_scope, 1 - hazard.probability);
 	return { decision: "allow", confidence, rationale: `low risk (${dimensionSummary(dimensions)})` };
 }
 
