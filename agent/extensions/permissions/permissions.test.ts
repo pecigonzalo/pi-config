@@ -1484,7 +1484,7 @@ describe("sandboxed command runner", () => {
 			{
 				command: 'printf \'%s\n%s\n%s\n%s\n%s\n\' "$GOCACHE" "$GOTMPDIR" "$GOPATH" "$GOMODCACHE" "$GOPROXY"',
 				cwd: process.cwd(),
-				env: {
+				envOverrides: {
 					GOCACHE: "/tmp/custom-go-cache",
 					GOTMPDIR: "/tmp/custom-go-tmp",
 					GOPATH: "/tmp/custom-go-path",
@@ -1503,6 +1503,41 @@ describe("sandboxed command runner", () => {
 				"/tmp/custom-go-path",
 				"/tmp/custom-go-mod-cache",
 				"https://go.example.test,direct",
+				"",
+			].join("\n"),
+		);
+	});
+
+	it("ignores host Go cache variables inherited by the command environment", async () => {
+		const sandboxTmpDir = path.join(os.tmpdir(), "pi-test-host-go-env");
+		const hostGoPath = path.join(TEST_SCRATCH_DIR, "host go path");
+		const hostGoModCache = path.join(hostGoPath, "pkg", "mod");
+		const chunks: string[] = [];
+		const result = await runSandboxedCommand(
+			{
+				initialize: async () => {},
+				reset: async () => {},
+				wrapWithSandbox: async (command) => command,
+			},
+			{
+				command: 'printf \'%s\n%s\n%s\n\' "$GOCACHE" "$GOPATH" "$GOMODCACHE"',
+				cwd: process.cwd(),
+				env: {
+					TMPDIR: sandboxTmpDir,
+					GOCACHE: path.join(hostGoPath, "build-cache"),
+					GOPATH: hostGoPath,
+					GOMODCACHE: hostGoModCache,
+				},
+				onData: (chunk) => chunks.push(chunk.toString("utf8")),
+			},
+		);
+
+		expect(result.exitCode).toBe(0);
+		expect(chunks.join("")).toBe(
+			[
+				path.join(sandboxTmpDir, "go-build-cache"),
+				path.join(sandboxTmpDir, "go"),
+				path.join(sandboxTmpDir, "go", "pkg", "mod"),
 				"",
 			].join("\n"),
 		);

@@ -460,14 +460,18 @@ function getDefaultDockerUnixSockets(): string[] {
 	);
 }
 
-function getSandboxCacheEnv(cwd: string, env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
-	const overrides = env ?? {};
-	const mergedEnv: NodeJS.ProcessEnv = { ...DEFAULT_SANDBOX_ENV, ...process.env, ...overrides };
+function getSandboxCacheEnv(
+	cwd: string,
+	env: NodeJS.ProcessEnv | undefined,
+	envOverrides: NodeJS.ProcessEnv | undefined,
+): NodeJS.ProcessEnv {
+	// Only `sandbox.env` values are explicit overrides. The command environment is inherited from
+	// the host shell, so host cache variables must not redirect writes outside the sandbox.
+	const overrides = envOverrides ?? {};
+	const mergedEnv: NodeJS.ProcessEnv = { ...DEFAULT_SANDBOX_ENV, ...process.env, ...(env ?? {}), ...overrides };
 	if (!mergedEnv.GIT_SSH_COMMAND?.trim()) mergedEnv.GIT_SSH_COMMAND = DEFAULT_SANDBOX_ENV.GIT_SSH_COMMAND;
-	const effectiveTmpDir =
-		overrides.TMPDIR && overrides.TMPDIR.trim().length > 0
-			? resolveToken(overrides.TMPDIR, cwd)
-			: getEffectiveSandboxTmpDir(cwd, undefined);
+	const tmpDirSource = env?.TMPDIR?.trim() || overrides.TMPDIR?.trim();
+	const effectiveTmpDir = tmpDirSource ? resolveToken(tmpDirSource, cwd) : getEffectiveSandboxTmpDir(cwd, undefined);
 	const xdgCacheHome = overrides.XDG_CACHE_HOME ?? path.join(effectiveTmpDir, "xdg-cache");
 	const xdgStateHome = overrides.XDG_STATE_HOME ?? path.join(effectiveTmpDir, "xdg-state");
 	const npmCache =
@@ -691,6 +695,7 @@ export interface SandboxedCommandOptions {
 	command: string;
 	cwd: string;
 	env?: NodeJS.ProcessEnv;
+	envOverrides?: NodeJS.ProcessEnv;
 	timeout?: number;
 	signal?: AbortSignal;
 	onData?: (chunk: Buffer) => void;
@@ -869,6 +874,7 @@ export class SandboxRuntimeAdapter {
 					// Keep the caller's environment (session vars from pi's spawn context) so
 					// sandboxed commands see the same env as local ones.
 					env: options.env,
+					envOverrides: execution.env,
 				}),
 		};
 	}
@@ -937,6 +943,7 @@ export async function runSandboxedCommand(
 		command,
 		cwd,
 		env,
+		envOverrides,
 		timeout,
 		signal,
 		onData,
@@ -947,7 +954,7 @@ export async function runSandboxedCommand(
 		sandboxConfig,
 	}: SandboxedCommandOptions,
 ): Promise<SandboxedCommandResult> {
-	const sandboxEnv = getSandboxCacheEnv(cwd, env);
+	const sandboxEnv = getSandboxCacheEnv(cwd, env, envOverrides);
 	const effectiveTmpDir = sandboxEnv.TMPDIR;
 	if (effectiveTmpDir) fs.mkdirSync(effectiveTmpDir, { recursive: true });
 
@@ -1047,6 +1054,7 @@ export function createSandboxedBashOps(
 							TMPDIR: runtimeTmpDir,
 						}
 					: (env ?? sandboxEnv),
+				envOverrides: sandboxEnv,
 				timeout,
 				signal,
 				onData,
