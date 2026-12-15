@@ -24,8 +24,9 @@
 - Use `codemode` when a step needs several tool calls or prints verbose output. One script runs the calls in parallel, filters the results, and `tools.bash` returns up to 1 MiB with `full_output_path`. Otherwise use parallel tool calls so each result stays attributed.
 - Use `codemode` for one-off analysis across many files. The script reads or searches each file and prints only the summary, so do not write bash loops or python heredocs for that.
 - In `codemode` scripts, `Promise.allSettled` keeps one failure from dropping the rest, and every `text()` lands in the result, so print only what you need.
+- Parse command output with `jq` or in JavaScript inside `codemode`, not with an ad-hoc `python3 -c` or heredoc script. The inline script is opaque at the confirmation prompt, and `codemode` already returns the command output as a value to parse.
 - Never prefix a command with `cd <dir> &&`. It turns a simple command into a compound one that needs confirmation. Use a cwd-relative path, or the command's own flag (`git -C`, `make -C`, `npm --prefix`) when the target is elsewhere.
-- Use one command per bash call, and reserve `&&` and `;` for ordering. A chain asks for confirmation as a whole, so one unapproved segment holds up the rest.
+- Put unrelated commands in separate `tools.bash` calls inside one `codemode` script, not in a single bash chain with `;` or `&&`. A chain asks for confirmation as a whole, so one unapproved segment holds up the rest, and the model reads one merged output instead of separate results.
 - Do not add display plumbing to bash: no `| head`, `| tail`, `echo` section markers, or `sed -n` line ranges.
 - Pass the bash tool's `timeout` for a long-running command instead of wrapping the command in `timeout ...`. The wrapper hides the inner command from permission matching.
 
