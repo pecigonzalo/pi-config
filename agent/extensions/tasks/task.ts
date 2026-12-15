@@ -1462,6 +1462,41 @@ function canonicalizeTaskProjectCwd(cwd: string): string {
 	}
 }
 
+function resolveTaskLaunchCwd(
+	defaultCwd: string,
+	requestedCwd: string | undefined,
+): { cwd: string } | { error: string } {
+	if (requestedCwd === undefined) {
+		return { cwd: defaultCwd };
+	}
+
+	if (typeof requestedCwd !== "string") {
+		return { error: "Working dir must be a string." };
+	}
+
+	const root = canonicalizeTaskProjectCwd(defaultCwd);
+	const candidate = path.resolve(defaultCwd, requestedCwd);
+	const canonicalCandidate = canonicalizeTaskProjectCwd(candidate);
+	const relative = path.relative(root, canonicalCandidate);
+
+	if (relative !== "" && (relative.startsWith("..") || path.isAbsolute(relative))) {
+		return { error: `Working dir must be inside the current directory (${root}): ${requestedCwd}` };
+	}
+
+	let isDirectory = false;
+	try {
+		isDirectory = fs.statSync(candidate).isDirectory();
+	} catch {
+		return { error: `Working dir does not exist: ${requestedCwd}` };
+	}
+
+	if (!isDirectory) {
+		return { error: `Working dir is not a directory: ${requestedCwd}` };
+	}
+
+	return { cwd: candidate };
+}
+
 function getProjectTrustOverride(): boolean | undefined {
 	let override: boolean | undefined;
 	for (const argument of process.argv) {
@@ -2136,6 +2171,8 @@ async function createManagedFreshTaskSession(params: {
 	const sessionFile = manager.getSessionFile();
 	const sessionId = manager.getSessionId();
 	if (!sessionFile) throw new Error("Pi did not allocate a persisted session file for the child task.");
+	// SessionManager.create does not create the directory for a new cwd.
+	await fs.promises.mkdir(path.dirname(sessionFile), { recursive: true });
 	await seedFreshTaskSessionFile({
 		filePath: sessionFile,
 		sessionId,
@@ -2231,11 +2268,17 @@ async function preflightTaskRun(
 				error: `Step ${i + 1} requests context.mode="fork" with effective persist=false. Fork requires persisted sessions.`,
 			};
 		}
+		const launch = resolveTaskLaunchCwd(defaultCwd, step.cwd);
+
+		if ("error" in launch) {
+			return { error: `Step ${i + 1}: ${launch.error}` };
+		}
+
 		preparedSteps.push({
 			step: i + 1,
 			rawStep: step,
 			worker,
-			launchCwd: step.cwd ?? defaultCwd,
+			launchCwd: launch.cwd,
 			projectTrusted: projectTrusted && step.cwd === undefined,
 			session: {
 				mode: worker.context.mode,
@@ -4759,7 +4802,7 @@ const TaskStep = Type.Object({
 		}),
 	),
 	effort: Type.Optional(Type.String({ description: "Effort preset." })),
-	cwd: Type.Optional(Type.String({ description: "Working dir." })),
+	cwd: Type.Optional(Type.String({ description: "Working dir inside the current directory." })),
 	model: Type.Optional(Type.String({ description: "Model override." })),
 	skills: Type.Optional(
 		Type.Array(Type.String(), {
@@ -5277,6 +5320,7 @@ export default function (pi: ExtensionAPI) {
 			"Every `task` step must define worker behavior: set `agent` (for example `reviewer`, `thinker`, or `implementer`) or provide a behavioral `prompt`; do not send bare `{ task: ... }` steps.",
 			'Use `mode: "parallel"` for independent steps and `mode: "chain"` only when later steps need `{previous}`.',
 			"Run at most one read-write worker in a parallel batch. Read-only workers can run together, but two workers that write collide.",
+			"A task step's cwd must resolve to a subdirectory of the current directory.",
 		],
 		parameters: SubagentParams,
 		prepareArguments: prepareTaskToolArguments,

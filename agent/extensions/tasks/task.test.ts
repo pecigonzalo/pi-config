@@ -79,7 +79,6 @@ beforeAll(async () => {
 				const sessionId = `fresh-session-${sessionCounter}`;
 				const sessionDir = path.join(testAgentDir, "sessions", cwd.replace(/[^a-zA-Z0-9._-]+/g, "-"));
 				const sessionFile = path.join(sessionDir, `${sessionId}.jsonl`);
-				syncFs.mkdirSync(sessionDir, { recursive: true });
 				return {
 					getSessionFile: () => sessionFile,
 					getSessionId: () => sessionId,
@@ -1281,8 +1280,10 @@ describe("tasks extension persisted-session guardrails", () => {
 	});
 
 	it("does not transfer project trust to an overridden launch directory", async () => {
-		const launchCwd = await fs.mkdtemp(path.join(os.tmpdir(), "pi-task-untrusted-cwd-"));
+		const workspace = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "pi-task-untrusted-cwd-")));
+		const launchCwd = path.join(workspace, "child");
 		try {
+			await fs.mkdir(launchCwd);
 			const preflight = await __test__.preflightTaskRun(
 				"single",
 				[{ task: "Do work", prompt: "Worker prompt", cwd: launchCwd }],
@@ -1294,7 +1295,7 @@ describe("tasks extension persisted-session guardrails", () => {
 						filePath: "/tmp/tasks.json",
 					},
 				}) as any,
-				process.cwd(),
+				workspace,
 				{ getSessionFile: () => undefined, getBranch: () => [] },
 				true,
 			);
@@ -1302,7 +1303,80 @@ describe("tasks extension persisted-session guardrails", () => {
 			expect(preflight.error).toBeUndefined();
 			expect(preflight.prepared?.steps[0]?.projectTrusted).toBe(false);
 		} finally {
-			await fs.rm(launchCwd, { recursive: true, force: true });
+			await fs.rm(workspace, { recursive: true, force: true });
+		}
+	});
+
+	it("resolves a relative cwd inside the current directory", async () => {
+		const workspace = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "pi-task-relative-cwd-")));
+		const subdir = path.join(workspace, "packages", "web");
+		try {
+			await fs.mkdir(subdir, { recursive: true });
+			const preflight = await __test__.preflightTaskRun(
+				"single",
+				[{ task: "Do work", prompt: "Worker prompt", cwd: "packages/web" }],
+				createResources() as any,
+				workspace,
+				{ getSessionFile: () => undefined, getBranch: () => [] },
+			);
+
+			expect(preflight.error).toBeUndefined();
+			expect(preflight.prepared?.steps[0]?.launchCwd).toBe(subdir);
+		} finally {
+			await fs.rm(workspace, { recursive: true, force: true });
+		}
+	});
+
+	it("rejects a cwd outside the current directory", async () => {
+		const temp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "pi-task-escape-cwd-")));
+		const current = path.join(temp, "current");
+		const outside = path.join(temp, "outside");
+		try {
+			await fs.mkdir(current);
+			await fs.mkdir(outside);
+
+			const relative = await __test__.preflightTaskRun(
+				"single",
+				[{ task: "Do work", prompt: "Worker prompt", cwd: "../outside" }],
+				createResources() as any,
+				current,
+				{ getSessionFile: () => undefined, getBranch: () => [] },
+			);
+			const absolute = await __test__.preflightTaskRun(
+				"single",
+				[{ task: "Do work", prompt: "Worker prompt", cwd: outside }],
+				createResources() as any,
+				current,
+				{ getSessionFile: () => undefined, getBranch: () => [] },
+			);
+
+			expect(relative.error).toContain("inside the current directory");
+			expect(absolute.error).toContain("inside the current directory");
+		} finally {
+			await fs.rm(temp, { recursive: true, force: true });
+		}
+	});
+
+	it("rejects a cwd symlink that points outside the current directory", async () => {
+		const temp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "pi-task-escape-link-")));
+		const current = path.join(temp, "current");
+		const outside = path.join(temp, "outside");
+		try {
+			await fs.mkdir(current);
+			await fs.mkdir(outside);
+			await fs.symlink(outside, path.join(current, "escape"));
+
+			const preflight = await __test__.preflightTaskRun(
+				"single",
+				[{ task: "Do work", prompt: "Worker prompt", cwd: "escape" }],
+				createResources() as any,
+				current,
+				{ getSessionFile: () => undefined, getBranch: () => [] },
+			);
+
+			expect(preflight.error).toContain("inside the current directory");
+		} finally {
+			await fs.rm(temp, { recursive: true, force: true });
 		}
 	});
 
