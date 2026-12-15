@@ -1,5 +1,7 @@
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { registerWorktreeCommand } from "./src/commands.ts";
 import { linkSessionDir, parseGitCommonDir, planSessionLink } from "./src/link.ts";
+import { registerWorktreeTool } from "./src/tool.ts";
 
 export default function worktreeSessionsExtension(pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
@@ -49,6 +51,9 @@ export default function worktreeSessionsExtension(pi: ExtensionAPI) {
 			);
 		}
 	});
+
+	registerWorktreeCommand(pi);
+	registerWorktreeTool(pi);
 }
 
 function notifyWarning(ctx: ExtensionContext, message: string): void {
