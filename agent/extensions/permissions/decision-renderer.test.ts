@@ -37,15 +37,8 @@ describe("renderDecision", () => {
 				command: "python3 -c 'delete'",
 				conditions: [
 					{ id: "destructive", probability: 0.92, threshold: 0.3, side: "at_most", result: "fail" },
-					{
-						id: "hazard",
-						probability: 0.2,
-						threshold: 0.1,
-						side: "at_most",
-						result: "fail",
-						clearedBy: "in_scope",
-					},
-					{ id: "in_scope", probability: 0.9, threshold: 0.7, side: "at_least", result: "pass" },
+					{ id: "unrequested_send", probability: 0.02, threshold: 0.3, side: "at_most", result: "pass" },
+					{ id: "remote_change", probability: 0.04, threshold: 0.3, side: "at_most", result: "pass" },
 				],
 			}),
 			view(true) as never,

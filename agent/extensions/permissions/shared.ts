@@ -96,22 +96,11 @@ export interface ClassifierSettings {
 	/** System One model id, e.g. "jev-1.14". Empty means no classifier. */
 	model?: string;
 	/**
-	 * A risk dimension at or above this escalates, whatever the scope. 0.3 is the System One starting
-	 * point for "no". Defaults to 0.3.
+	 * A hazard at or above this escalates: data loss, sending data the request did not ask for, or a
+	 * remote change. 0.3 is the System One "no" line: below it, the question reads as settled. This is
+	 * the only threshold. Defaults to 0.3.
 	 */
 	riskThreshold?: number;
-	/**
-	 * A call the human did not clearly ask for escalates once its hazard reaches this, because it is
-	 * not provably harmless. Below it, an unrequested step is allowed: an agent cannot be handed an
-	 * exhaustive list of tools, and harmless progress toward the goal should not interrupt.
-	 * Defaults to 0.1.
-	 */
-	harmlessThreshold?: number;
-	/**
-	 * How clearly the request must ask for a call before it counts as asked for. 0.7 is the System One
-	 * starting point for "yes". Defaults to 0.7.
-	 */
-	scopeThreshold?: number;
 	/**
 	 * What to do when the classifier gives no answer: a timeout, an error, a missing model, or an
 	 * unreadable response. `ask` prompts the human. `deny` blocks the call with a reason, which suits
@@ -127,8 +116,6 @@ export interface ResolvedClassifierSettings {
 	provider: string;
 	model: string;
 	riskThreshold: number;
-	harmlessThreshold: number;
-	scopeThreshold: number;
 	onUnavailable: "ask" | "deny";
 	timeoutMs: number;
 }

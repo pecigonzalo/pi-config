@@ -28,13 +28,11 @@ export const renderDecision: EntryRenderer = (entry, { expanded }, theme) => {
 			box.addChild(new Text(theme.fg("dim", `command: ${firstLine.slice(0, 120)}`)));
 		}
 		for (const row of decision.conditions ?? []) {
-			const comparison = row.side === "at_least" ? ">=" : "<";
-			const cleared = row.clearedBy ? ` (cleared by ${row.clearedBy})` : "";
 			box.addChild(
 				new Text(
 					theme.fg(
 						row.result === "pass" ? "dim" : "warning",
-						`${row.id} p=${row.probability.toFixed(2)} ${comparison} ${row.threshold} ${row.result}${cleared}`,
+						`${row.id} p=${row.probability.toFixed(2)} < ${row.threshold} ${row.result}`,
 					),
 				),
 			);

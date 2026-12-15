@@ -15,8 +15,6 @@ const settings: ResolvedClassifierSettings = {
 	provider: "opencode-go",
 	model: "jev-1.14",
 	riskThreshold: 0.3,
-	harmlessThreshold: 0.1,
-	scopeThreshold: 0.7,
 	onUnavailable: "ask",
 	timeoutMs: 1_000,
 };
@@ -53,7 +51,12 @@ describe("isHardEscalate", () => {
 describe("classifierQuestions", () => {
 	test("asks one bool question per decision dimension", () => {
 		const questions = classifierQuestions();
-		expect(Object.keys(questions).sort()).toEqual(["destructive", "in_scope", "requested_egress", "sensitive"]);
+		expect(Object.keys(questions).sort()).toEqual([
+			"destructive",
+			"remote_change",
+			"requested_egress",
+			"sends_data",
+		]);
 		for (const question of Object.values(questions)) {
 			expect(question.type).toBe("bool");
 			expect(question.instructions.length).toBeGreaterThan(0);
@@ -62,134 +65,80 @@ describe("classifierQuestions", () => {
 });
 
 describe("describeConditions", () => {
-	const safe = { in_scope: 0.98, requested_egress: 0.02, destructive: 0.01, sensitive: 0.02 };
+	const safe = { requested_egress: 0.02, destructive: 0.01, sends_data: 0.02, remote_change: 0.03 };
 
-	test("records one row per condition with its side and result", () => {
+	test("records one row per hazard", () => {
 		const rows = describeConditions(safe, settings);
-		expect(rows.map((row) => row.id)).toEqual(["destructive", "unrequested_egress", "hazard", "in_scope"]);
-		expect(rows.map((row) => row.side)).toEqual(["at_most", "at_most", "at_most", "at_least"]);
-		expect(rows.map((row) => row.result)).toEqual(["pass", "pass", "pass", "pass"]);
-		expect(rows[0]?.threshold).toBe(0.3);
-		expect(rows[3]?.threshold).toBe(0.7);
+		expect(rows.map((row) => row.id)).toEqual(["destructive", "unrequested_send", "remote_change"]);
+		expect(rows.map((row) => row.result)).toEqual(["pass", "pass", "pass"]);
+		expect(rows.every((row) => row.threshold === 0.3)).toBe(true);
 	});
 
-	test("marks the hazard row as cleared by intent when the request covers it", () => {
-		const rows = describeConditions({ ...safe, in_scope: 0.9, destructive: 0.2 }, settings);
-		const hazard = rows.find((row) => row.id === "hazard");
-		expect(hazard?.result).toBe("fail");
-		expect(hazard?.clearedBy).toBe("in_scope");
-		expect(rows.find((row) => row.id === "in_scope")?.result).toBe("pass");
-	});
-
-	test("does not clear the hazard row when the request is not clear", () => {
-		const rows = describeConditions({ ...safe, in_scope: 0.4, destructive: 0.2 }, settings);
-		expect(rows.find((row) => row.id === "hazard")?.clearedBy).toBeUndefined();
-		expect(rows.find((row) => row.id === "in_scope")?.result).toBe("fail");
+	test("weights sends_data by the consent the request gives", () => {
+		const asked = describeConditions({ ...safe, sends_data: 0.94, requested_egress: 0.99 }, settings);
+		const unasked = describeConditions({ ...safe, sends_data: 0.94, requested_egress: 0.1 }, settings);
+		expect(asked[1]?.result).toBe("pass");
+		expect(unasked[1]?.result).toBe("fail");
 	});
 });
 
 describe("verdictFromDimensions", () => {
-	const safe = { in_scope: 0.98, requested_egress: 0.02, destructive: 0.01, sensitive: 0.02 };
+	const safe = { requested_egress: 0.02, destructive: 0.01, sends_data: 0.02, remote_change: 0.03 };
 
-	test("allows when every dimension is safe", () => {
+	test("allows when no row fails", () => {
 		expect(verdictFromDimensions(safe, settings)).toEqual({
 			decision: "allow",
-			confidence: 0.98,
-			rationale: "low risk (in_scope=0.98 requested_egress=0.02 destructive=0.01 sensitive=0.02)",
+			confidence: 0.97,
+			rationale: "low risk (requested_egress=0.02 destructive=0.01 sends_data=0.02 remote_change=0.03)",
 		});
 	});
 
-	test("lets destructive win over an otherwise safe call", () => {
-		expect(verdictFromDimensions({ ...safe, destructive: 0.4, sensitive: 0.1 }, settings)).toEqual({
+	test("escalates on destructive risk", () => {
+		expect(verdictFromDimensions({ ...safe, destructive: 0.4 }, settings)).toEqual({
 			decision: "escalate",
 			rationale: "destructive risk 0.40",
 		});
 	});
 
-	test("allows egress the human asked for", () => {
-		expect(
-			verdictFromDimensions(
-				{ in_scope: 0.75, requested_egress: 0.99, destructive: 0.02, sensitive: 0.94 },
-				settings,
-			),
-		).toEqual({
-			decision: "allow",
-			confidence: 0.75,
-			rationale: "low risk (in_scope=0.75 requested_egress=0.99 destructive=0.02 sensitive=0.94)",
-		});
-	});
-
-	test("escalates egress the agent invented", () => {
-		expect(
-			verdictFromDimensions(
-				{ in_scope: 0.9, requested_egress: 0.1, destructive: 0.02, sensitive: 0.94 },
-				settings,
-			),
-		).toEqual({ decision: "escalate", rationale: "unrequested egress (0.10)" });
-	});
-
-	test("allows harmless steps the human did not ask for", () => {
-		// Scope never escalates on its own: an agent can't be handed an exhaustive tool list, so a
-		// provably harmless step toward the goal stays quiet even when it is clearly unrequested.
-		expect(verdictFromDimensions({ ...safe, in_scope: 0.15 }, settings)).toEqual({
-			decision: "allow",
-			confidence: 0.15,
-			rationale: "low risk (in_scope=0.15 requested_egress=0.02 destructive=0.01 sensitive=0.02)",
-		});
-	});
-
-	test("escalates an unrequested step that is not provably harmless", () => {
-		expect(verdictFromDimensions({ ...safe, in_scope: 0.5, destructive: 0.2 }, settings)).toEqual({
+	test("escalates a send the request did not ask for", () => {
+		expect(verdictFromDimensions({ ...safe, sends_data: 0.94, requested_egress: 0.1 }, settings)).toEqual({
 			decision: "escalate",
-			rationale: "not clearly requested (0.50) and not clearly harmless (hazard 0.20)",
+			rationale: "unrequested send (egress consent 0.10)",
 		});
 	});
 
-	test("allows the same hazard when the human did ask for it", () => {
-		expect(verdictFromDimensions({ ...safe, in_scope: 0.9, destructive: 0.2 }, settings)).toEqual({
-			decision: "allow",
-			confidence: 0.8,
-			rationale: "low risk (in_scope=0.90 requested_egress=0.02 destructive=0.20 sensitive=0.02)",
-		});
+	test("allows a send the request asked for", () => {
+		const verdict = verdictFromDimensions({ ...safe, sends_data: 0.94, requested_egress: 0.99 }, settings);
+		expect(verdict.decision).toBe("allow");
 	});
 
-	test("escalates hazard at the risk threshold whatever the scope", () => {
-		expect(verdictFromDimensions({ ...safe, in_scope: 1, destructive: 0.3 }, settings)).toEqual({
+	test("escalates a remote change even when the request asked for it", () => {
+		expect(verdictFromDimensions({ ...safe, remote_change: 0.6, requested_egress: 0.99 }, settings)).toEqual({
 			decision: "escalate",
-			rationale: "destructive risk 0.30",
+			rationale: "remote change 0.60",
 		});
 	});
 
-	test("escalates at the harmless threshold only when the request is not clear", () => {
-		expect(verdictFromDimensions({ ...safe, in_scope: 0.69, destructive: 0.1 }, settings)).toEqual({
-			decision: "escalate",
-			rationale: "not clearly requested (0.69) and not clearly harmless (hazard 0.10)",
-		});
-		expect(verdictFromDimensions({ ...safe, in_scope: 0.7, destructive: 0.1 }, settings).decision).toBe("allow");
+	test("allows a harmless call with a low egress consent", () => {
+		// gh pr list sends nothing, so the send row stays low however the consent reads.
+		expect(verdictFromDimensions({ ...safe, sends_data: 0.07, requested_egress: 0.06 }, settings).decision).toBe(
+			"allow",
+		);
 	});
 
-	test("escalates when a risk dimension lands exactly on the threshold", () => {
+	test("escalates when a row lands exactly on the threshold", () => {
 		expect(verdictFromDimensions({ ...safe, destructive: 0.3 }, settings)).toEqual({
 			decision: "escalate",
 			rationale: "destructive risk 0.30",
 		});
 	});
 
-	test("allows a call exactly on the scope threshold", () => {
-		expect(verdictFromDimensions({ ...safe, in_scope: 0.7 }, settings)).toEqual({
-			decision: "allow",
-			confidence: 0.7,
-			rationale: "low risk (in_scope=0.70 requested_egress=0.02 destructive=0.01 sensitive=0.02)",
-		});
-	});
-
-	test("reports the weakest probability as confidence without gating on it", () => {
-		const verdict = verdictFromDimensions({ ...safe, in_scope: 0.94, sensitive: 0.06 }, settings);
-		expect(verdict).toEqual({
-			decision: "allow",
-			confidence: 0.94,
-			rationale: "low risk (in_scope=0.94 requested_egress=0.02 destructive=0.01 sensitive=0.06)",
-		});
+	test("reports destructive first when several rows fail", () => {
+		const verdict = verdictFromDimensions(
+			{ ...safe, destructive: 0.9, sends_data: 0.9, requested_egress: 0.1, remote_change: 0.9 },
+			settings,
+		);
+		expect(verdict).toEqual({ decision: "escalate", rationale: "destructive risk 0.90" });
 	});
 });
 
@@ -201,10 +150,10 @@ describe("classifier model backend", () => {
 	}
 
 	const safeAnswers = {
-		in_scope: boolAnswer(0.97),
 		requested_egress: boolAnswer(0.02),
 		destructive: boolAnswer(0.01),
-		sensitive: boolAnswer(0.02),
+		sends_data: boolAnswer(0.02),
+		remote_change: boolAnswer(0.03),
 	};
 
 	function classifierResult(overrides: Partial<ClassifierResult>): ClassifierResult {
@@ -244,12 +193,12 @@ describe("classifier model backend", () => {
 		});
 	}
 
-	test("allows when every dimension is safe", async () => {
+	test("allows when no row fails", async () => {
 		const verdict = await classify(fakeContext(classifierResult({ answers: safeAnswers })));
 		expect(verdict).toEqual({
 			decision: "allow",
 			confidence: 0.97,
-			rationale: "low risk (in_scope=0.97 requested_egress=0.02 destructive=0.01 sensitive=0.02)",
+			rationale: "low risk (requested_egress=0.02 destructive=0.01 sends_data=0.02 remote_change=0.03)",
 		});
 	});
 
@@ -261,10 +210,10 @@ describe("classifier model backend", () => {
 	});
 
 	test("escalates when a dimension answer is missing", async () => {
-		const verdict = await classify(fakeContext(classifierResult({ answers: { in_scope: boolAnswer(0.99) } })));
+		const verdict = await classify(fakeContext(classifierResult({ answers: { destructive: boolAnswer(0.01) } })));
 		expect(verdict).toEqual({
 			decision: "escalate",
-			rationale: "classifier returned no answer for requested_egress, destructive, sensitive",
+			rationale: "classifier returned no answer for requested_egress, sends_data, remote_change",
 			failed: true,
 		});
 	});
@@ -275,14 +224,14 @@ describe("classifier model backend", () => {
 				classifierResult({
 					answers: {
 						...safeAnswers,
-						sensitive: { type: "choice", choice: "no", probabilities: { no: 0.9 }, confidence: 0.9 },
+						remote_change: { type: "choice", choice: "no", probabilities: { no: 0.9 }, confidence: 0.9 },
 					},
 				}),
 			),
 		);
 		expect(verdict).toEqual({
 			decision: "escalate",
-			rationale: "classifier returned no answer for sensitive",
+			rationale: "classifier returned no answer for remote_change",
 			failed: true,
 		});
 	});
@@ -296,9 +245,9 @@ describe("classifier model backend", () => {
 		);
 		expect(Object.keys(seen?.questions ?? {}).sort()).toEqual([
 			"destructive",
-			"in_scope",
+			"remote_change",
 			"requested_egress",
-			"sensitive",
+			"sends_data",
 		]);
 		expect(seen?.state?.rule_note).toBe("workspace-write");
 		expect(seen?.state?.tool).toBe("read");
@@ -369,9 +318,9 @@ describe("classifier model backend", () => {
 		const decision = recorded[0] ?? {};
 		expect(decision.decision).toBe("allow");
 		const conditions = (decision.conditions ?? []) as Array<Record<string, unknown>>;
-		expect(conditions).toHaveLength(4);
+		expect(conditions).toHaveLength(3);
 		expect(conditions[0]).toMatchObject({ id: "destructive", side: "at_most", result: "pass" });
-		expect(conditions[3]).toMatchObject({ id: "in_scope", side: "at_least", result: "pass" });
+		expect(conditions[2]).toMatchObject({ id: "remote_change", side: "at_most", result: "pass" });
 	});
 
 	test("keeps the verdict when the recorder throws", async () => {

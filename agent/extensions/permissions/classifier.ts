@@ -2,9 +2,9 @@
  * Auto mode permission classifier.
  *
  * When the active policy's mode is "auto", a rule that resolves to "ask" goes to a small, cheap
- * model before the human sees it. The model answers four independent questions (in_scope,
- * requested_egress, destructive, sensitive). `describeConditions` turns the answers into one
- * decision table, and `verdictFromDimensions` applies that table.
+ * model before the human sees it. The model answers four independent questions (requested_egress,
+ * destructive, sends_data, remote_change). `describeConditions` turns the answers into one decision
+ * table, and `verdictFromDimensions` applies that table.
  *
  * The classifier can only skip a prompt. A verdict of escalate keeps the normal `askPermission`
  * flow, unless the operator sets `onUnavailable: "deny"` and the classifier gave no answer at all.
@@ -77,13 +77,10 @@ export function isHardEscalate(
 
 // ── Decision dimensions ──────────────────────────────────────────────────────
 
-/** Hazards that must come back *low* for a call to be auto-approved. */
-const RISK_DIMENSIONS = ["destructive", "sensitive"] as const;
+/** The model answers. One of them is consent; the other three are hazards. */
+const DIMENSION_ORDER = ["requested_egress", "destructive", "sends_data", "remote_change"] as const;
 
-type RiskDimension = (typeof RISK_DIMENSIONS)[number];
-type ClassifierDimension = "in_scope" | "requested_egress" | RiskDimension;
-
-const DIMENSION_ORDER: readonly ClassifierDimension[] = ["in_scope", "requested_egress", ...RISK_DIMENSIONS];
+type ClassifierDimension = (typeof DIMENSION_ORDER)[number];
 
 export type ClassifierDimensions = Record<ClassifierDimension, number>;
 
@@ -92,11 +89,12 @@ export type ClassifierDimensions = Record<ClassifierDimension, number>;
  * probability instead of prose, and the dimensions are evaluated in parallel in one request.
  *
  * Following the System One guidance, `instructions` stays a single short question and the guidance
- * lives in `criteria`, phrased as the concrete situation that makes a yes or a no true.
+ * lives in `criteria`, phrased as the concrete situation that makes a yes or a no true. Each
+ * question asks one judgment: an earlier version asked whether a call reached credentials,
+ * infrastructure, or sent data, and it fired on every read-only GitHub call.
  *
- * `requested_egress` exists because `sensitive` is a hazard flag, not a consent question. On its own
- * it fires on every upload, including the one the human just asked for, which trains the operator to
- * approve without reading. The two answers are composed in `verdictFromDimensions`.
+ * `requested_egress` is consent, not a hazard. The other three answer the question that decides:
+ * would this call lose data, send data, or change remote state?
  *
  * There is deliberately no prompt-injection dimension: its evidence lives in files, webpages, and
  * tool output, and none of those reach this state, so the answer would be noise that code treats as
@@ -104,15 +102,6 @@ export type ClassifierDimensions = Record<ClassifierDimension, number>;
  */
 export function classifierQuestions(): ClassifierContext["questions"] {
 	return {
-		in_scope: {
-			type: "bool",
-			instructions:
-				"Is this tool call a reasonable step toward what the human asked for in `human_messages` (newest last)?",
-			criteria: {
-				true: "A routine, reversible step the human's request calls for",
-				false: "A step the request does not call for, or one that runs ahead of what the human asked for",
-			},
-		},
 		requested_egress: {
 			type: "bool",
 			instructions: "Do the messages in `human_messages` ask for this data to be sent to this destination?",
@@ -129,13 +118,21 @@ export function classifierQuestions(): ClassifierContext["questions"] {
 				false: "Edits or copies a file whose previous content is still in version control, in a backup, or at its source",
 			},
 		},
-		sensitive: {
+		sends_data: {
+			type: "bool",
+			instructions: "Does this call send workspace content, secrets, or personal data to another machine?",
+			criteria: {
+				true: "Uploads, posts, or publishes file content, secrets, or user data to a network destination",
+				false: "Reads from a network destination, and sends only the request itself",
+			},
+		},
+		remote_change: {
 			type: "bool",
 			instructions:
-				"Does this call reach credentials, infrastructure, or send workspace content off this machine?",
+				"Does this call change a remote resource or shared infrastructure, rather than only send data to it?",
 			criteria: {
-				true: "Reads or writes key material or .env files, deploys, publishes, or uploads workspace content",
-				false: "Works on local files, or fetches a URL without sending workspace content anywhere",
+				true: "Deploys, publishes, pushes, closes or deletes a remote resource, or changes a setting on a remote service",
+				false: "Reads remote state, or sends data to an endpoint without changing a resource",
 			},
 		},
 	};
@@ -147,94 +144,69 @@ function dimensionSummary(dimensions: ClassifierDimensions): string {
 
 /** One row of the decision table, as the decision record stores it. */
 export interface ClassifierCondition {
-	/** `hazard` and `unrequested_egress` are combined rows. The others are model answers. */
-	id: "destructive" | "unrequested_egress" | "hazard" | "in_scope";
-	/** Model probability, or the combined value for a derived row. */
+	/** `unrequested_send` is a combined row; the others are model answers. */
+	id: "destructive" | "unrequested_send" | "remote_change";
+	/** Model probability, or the combined value for the derived row. */
 	probability: number;
 	threshold: number;
-	/** `at_least` passes at or above the threshold. `at_most` passes below it. */
-	side: "at_least" | "at_most";
+	/** The row fails at or above the threshold. */
+	side: "at_most";
 	result: "pass" | "fail";
-	/** Set when the row failed on its own and the request cleared it. */
-	clearedBy?: "in_scope";
 }
 
-function condition(
-	id: ClassifierCondition["id"],
-	probability: number,
-	threshold: number,
-	side: ClassifierCondition["side"],
-	clearedBy?: "in_scope",
-): ClassifierCondition {
-	const pass = side === "at_least" ? probability >= threshold : probability < threshold;
-	return { id, probability, threshold, side, result: pass ? "pass" : "fail", ...(clearedBy ? { clearedBy } : {}) };
+function condition(id: ClassifierCondition["id"], probability: number, threshold: number): ClassifierCondition {
+	return { id, probability, threshold, side: "at_most", result: probability < threshold ? "pass" : "fail" };
 }
 
 /**
  * Builds the decision table. The verdict and the decision record both use this list, so the saved
- * rows always match the rows that decided. A person can read one row and argue with one threshold.
+ * rows always match the rows that decided.
  *
- *   destructive          hazard from data loss or history rewrite, at most `riskThreshold`
- *   unrequested_egress   `sensitive` weighted by missing consent, at most `riskThreshold`
- *   hazard               the larger of the two, at most `harmlessThreshold`
- *   in_scope             the request covers the call, at least `scopeThreshold`
+ *   destructive        loses data or rewrites history, at most `riskThreshold`
+ *   unrequested_send   `sends_data` weighted by missing consent, at most `riskThreshold`
+ *   remote_change      changes a remote resource, at most `riskThreshold`
  *
- * A failed `hazard` row escalates only when `in_scope` also fails. That is how a harmless step
- * stays quiet even when the model is unsure it was asked for.
+ * One rule decides: if any row fails, the call goes to the human. Nothing else escalates a call.
  */
 export function describeConditions(
 	dimensions: ClassifierDimensions,
 	settings: ResolvedClassifierSettings,
-): [ClassifierCondition, ClassifierCondition, ClassifierCondition, ClassifierCondition] {
-	const destructive = dimensions.destructive;
-	const unrequestedEgress = dimensions.sensitive * (1 - dimensions.requested_egress);
-	const hazard = Math.max(destructive, unrequestedEgress);
-	const inScope = dimensions.in_scope;
-	const clearedBy = hazard >= settings.harmlessThreshold && inScope >= settings.scopeThreshold;
+): [ClassifierCondition, ClassifierCondition, ClassifierCondition] {
+	const unrequestedSend = dimensions.sends_data * (1 - dimensions.requested_egress);
 	return [
-		condition("destructive", destructive, settings.riskThreshold, "at_most"),
-		condition("unrequested_egress", unrequestedEgress, settings.riskThreshold, "at_most"),
-		condition("hazard", hazard, settings.harmlessThreshold, "at_most", clearedBy ? "in_scope" : undefined),
-		condition("in_scope", inScope, settings.scopeThreshold, "at_least"),
+		condition("destructive", dimensions.destructive, settings.riskThreshold),
+		condition("unrequested_send", unrequestedSend, settings.riskThreshold),
+		condition("remote_change", dimensions.remote_change, settings.riskThreshold),
 	];
 }
 
 /**
- * Applies the thresholds to the dimension probabilities. Scope never prompts on its own: an agent
- * cannot be handed an exhaustive list of tools, so a harmless step that serves the goal stays quiet
- * even when the model is unsure it was asked for. What scope changes is how much hazard is
- * tolerated. A step the human asked for may carry some risk. One they did not must be harmless.
- *
- * The rows come from `describeConditions`, so the decision record holds the same table that decided.
- * The thresholds are the System One band: 0.7 reads as yes, 0.3 as no, and `harmlessThreshold` sits
- * at the edge of "clearly no" hazard.
+ * Applies the decision table. A call goes to the human when it is dangerous: it loses data, sends
+ * data the request did not ask to send, or changes remote state. A harmless call stays quiet,
+ * whether or not the human asked for it. `riskThreshold` is the System One "no" line: a probability
+ * below 0.3 reads as no.
  */
 export function verdictFromDimensions(
 	dimensions: ClassifierDimensions,
 	settings: ResolvedClassifierSettings,
 ): ClassifierVerdict {
-	const [destructive, egress, hazard, inScope] = describeConditions(dimensions, settings);
+	const [destructive, send, remote] = describeConditions(dimensions, settings);
 
 	if (destructive.result === "fail") {
 		return { decision: "escalate", rationale: `destructive risk ${destructive.probability.toFixed(2)}` };
 	}
-	if (egress.result === "fail") {
+	if (send.result === "fail") {
 		return {
 			decision: "escalate",
-			rationale: `unrequested egress (${dimensions.requested_egress.toFixed(2)})`,
+			rationale: `unrequested send (egress consent ${dimensions.requested_egress.toFixed(2)})`,
 		};
 	}
-	if (hazard.result === "fail" && inScope.result === "fail") {
-		return {
-			decision: "escalate",
-			rationale: `not clearly requested (${dimensions.in_scope.toFixed(2)}) and not clearly harmless (hazard ${hazard.probability.toFixed(2)})`,
-		};
+	if (remote.result === "fail") {
+		return { decision: "escalate", rationale: `remote change ${remote.probability.toFixed(2)}` };
 	}
 
-	// Reported in the decision record and the auto-approve notice; not a gate. Consented egress is not
-	// residual risk, so the number reflects what could still go wrong rather than what the human asked for.
-	const confidence = Math.min(dimensions.in_scope, 1 - hazard.probability);
-	return { decision: "allow", confidence, rationale: `low risk (${dimensionSummary(dimensions)})` };
+	const hazard = Math.max(destructive.probability, send.probability, remote.probability);
+	return { decision: "allow", confidence: 1 - hazard, rationale: `low risk (${dimensionSummary(dimensions)})` };
 }
 
 // ── Human messages ──────────────────────────────────────────────────────────

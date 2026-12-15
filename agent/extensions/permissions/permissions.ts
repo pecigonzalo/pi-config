@@ -150,8 +150,6 @@
  *       "provider": "opencode-go",
  *       "model": "jev-1.14",
  *       "riskThreshold": 0.3,
- *       "harmlessThreshold": 0.1,
- *       "scopeThreshold": 0.7,
  *       "onUnavailable": "ask",
  *       "timeoutMs": 8000
  *     }
@@ -159,14 +157,12 @@
  *
  *   Auto mode needs a System One model (for example opencode-go/jev-1.14). A chat model cannot act
  *   as the classifier, so `provider` and `model` are empty by default: no model means no answer, and
- *   `onUnavailable` decides what happens. The model answers one probability per decision dimension
- *   (in_scope, requested_egress, destructive, sensitive). Hazard is
- *   `max(destructive, sensitive * (1 - requested_egress))`: at or above `riskThreshold` it escalates
- *   whatever the scope, and at or above `harmlessThreshold` it escalates unless the request is
- *   clearly in scope. Being out of scope never escalates a call that is provably harmless.
- *   `onUnavailable` decides what happens when the classifier gives no answer: `ask` prompts the
- *   human, `deny` blocks the call and tells the agent to try another route. The decision record is a
- *   session entry, so it serves the session that it belongs to.
+ *   `onUnavailable` decides what happens. The model answers four questions: requested_egress,
+ *   destructive, sends_data, and remote_change. A call goes to the human when one of three rows
+ *   reaches `riskThreshold`: data loss, an unrequested send (`sends_data * (1 - requested_egress)`),
+ *   or a remote change. A harmless call stays quiet. `onUnavailable` decides what happens when the
+ *   classifier gives no answer: `ask` prompts the human, `deny` blocks the call. The decision record
+ *   holds every probability and the decision table.
  *
  * Annotation default ("annotations" config section):
  *   A tool that no rule classifies gets one last check against its declared tool annotations

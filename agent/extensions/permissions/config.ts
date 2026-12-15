@@ -485,8 +485,6 @@ const DEFAULT_CLASSIFIER_SETTINGS: ResolvedClassifierSettings = {
 	provider: "",
 	model: "",
 	riskThreshold: 0.3,
-	harmlessThreshold: 0.1,
-	scopeThreshold: 0.7,
 	onUnavailable: "ask",
 	timeoutMs: 8000,
 };

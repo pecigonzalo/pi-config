@@ -352,12 +352,9 @@
   "classifier": {
     "provider": "opencode-go",
     "model": "jev-1.14",
-    // Escalate once hazard (destructive risk, or egress the request did not ask for) reaches this.
+    // Escalate when a call loses data, sends data the request did not ask to send, or changes
+    // remote state. 0.3 is the System One "no" line.
     "riskThreshold": 0.3,
-    // Below this, an unrequested step counts as harmless and is allowed without a prompt.
-    "harmlessThreshold": 0.1,
-    // A step above `harmlessThreshold` also escalates when the request is less than this clear.
-    "scopeThreshold": 0.7,
     // "ask" prompts you when the classifier has no answer. "deny" blocks the call instead,
     // which suits a run with no UI.
     "onUnavailable": "ask",

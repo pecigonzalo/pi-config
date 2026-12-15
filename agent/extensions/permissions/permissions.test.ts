@@ -687,7 +687,6 @@ describe("auto mode", () => {
 		expect(settings.provider).toBe("");
 		expect(settings.model).toBe("");
 		expect(settings.riskThreshold).toBe(0.3);
-		expect(settings.scopeThreshold).toBe(0.7);
 		expect(settings.onUnavailable).toBe("ask");
 	});
 
