@@ -1174,6 +1174,37 @@ describe("approval file parsing", () => {
 		expect(approvalsCoverTool(records, "other_tool", "/repo", "default", settings)).toBe(false);
 	});
 
+	it("covers every tool on an approved MCP server but not another server", () => {
+		const now = 1_000_000;
+		const approvals = extractApprovalRecords(
+			{
+				approvals: [
+					{
+						tool: "mcp__playwright",
+						scopeType: "tool",
+						scopeValue: "mcp__playwright",
+						createdAt: now,
+						projectRoot: "/repo",
+						agentName: "default",
+					},
+				],
+			},
+			undefined,
+			"test",
+			now,
+		);
+		const settings = getApprovalsSettings({ approvals: { scopeByProject: true, scopeByAgent: true } });
+
+		expect(approvals).toHaveLength(1);
+		expect(approvalsCoverTool(approvals, "mcp__playwright__browser_resize", "/repo", "default", settings)).toBe(
+			true,
+		);
+		expect(approvalsCoverTool(approvals, "mcp__playwright__browser_navigate", "/repo", "default", settings)).toBe(
+			true,
+		);
+		expect(approvalsCoverTool(approvals, "mcp__github__create_issue", "/repo", "default", settings)).toBe(false);
+	});
+
 	it("accepts known valid combinations and timestamps within clock skew", () => {
 		const now = 1_000_000;
 		const approvals: ApprovalRecord[] = [
@@ -3857,6 +3888,85 @@ describe("permissions extension sandbox lifecycle", () => {
 		const toolCall = firstToolCall(harness);
 		await toolCall({ toolName: "mcp__github__create_issue", input: { title: "x" } }, harness.ctx);
 		expect(approvalTitles.some((title) => title.includes("Permission required"))).toBe(true);
+	});
+
+	it("lets one session approval cover every tool on an MCP server", async () => {
+		const approvalOptions: string[][] = [];
+		const harness = await createHarness({
+			mode: "workspace-write",
+			approvalOptions,
+			approvalSelection: (choices) =>
+				choices.find((choice) => choice === "Allow MCP server for this session (mcp__playwright)") ??
+				"Allow once",
+			registeredTools: [
+				{ name: "mcp__playwright__browser_resize", parameters: { properties: {} } },
+				{ name: "mcp__playwright__browser_navigate", parameters: { properties: {} } },
+				{ name: "mcp__github__create_issue", parameters: { properties: {} } },
+			],
+		});
+
+		expect(await callTool(harness, "mcp__playwright__browser_resize", { width: 1280 })).toBeUndefined();
+		expect(
+			await callTool(harness, "mcp__playwright__browser_navigate", { url: "http://127.0.0.1:8080" }),
+		).toBeUndefined();
+		expect(approvalOptions).toHaveLength(1);
+		expect(approvalOptions[0]).toContain("Allow MCP server for this session (mcp__playwright)");
+
+		expect(await callTool(harness, "mcp__github__create_issue", { title: "x" })).toBeUndefined();
+		expect(approvalOptions).toHaveLength(2);
+		expect(approvalOptions[1]).toContain("Allow MCP server for this session (mcp__github)");
+	});
+
+	it("lets one permanent approval cover every tool on an MCP server", async () => {
+		const approvalOptions: string[][] = [];
+		const notifications: string[] = [];
+		const harness = await createHarness({
+			mode: "workspace-write",
+			approvalOptions,
+			notifications,
+			writeApprovalFile: () => {},
+			approvalSelection: (choices) =>
+				choices.find((choice) => choice === "Allow MCP server permanently (mcp__playwright)") ?? "Block",
+			registeredTools: [
+				{ name: "mcp__playwright__browser_resize", parameters: { properties: {} } },
+				{ name: "mcp__playwright__browser_navigate", parameters: { properties: {} } },
+				{ name: "mcp__github__create_issue", parameters: { properties: {} } },
+			],
+		});
+
+		expect(await callTool(harness, "mcp__playwright__browser_resize", { width: 1280 })).toBeUndefined();
+		expect(notifications).toContain("✓ MCP server mcp__playwright allowed permanently");
+		expect(
+			await callTool(harness, "mcp__playwright__browser_navigate", { url: "http://127.0.0.1:8080" }),
+		).toBeUndefined();
+		expect(approvalOptions).toHaveLength(1);
+
+		expectBlocked(await callTool(harness, "mcp__github__create_issue", { title: "x" }), "Blocked by user");
+		expect(approvalOptions).toHaveLength(2);
+	});
+
+	it("uses a saved MCP server approval for every tool on that server", async () => {
+		const approvalOptions: string[][] = [];
+		const harness = await createHarness({
+			mode: "workspace-write",
+			approvals: [{ tool: "mcp__playwright", scopeType: "tool", scopeValue: "mcp__playwright" }],
+			approvalOptions,
+			approvalSelection: "Block",
+			registeredTools: [
+				{ name: "mcp__playwright__browser_resize", parameters: { properties: {} } },
+				{ name: "mcp__playwright__browser_navigate", parameters: { properties: {} } },
+				{ name: "mcp__github__create_issue", parameters: { properties: {} } },
+			],
+		});
+
+		expect(await callTool(harness, "mcp__playwright__browser_resize", { width: 1280 })).toBeUndefined();
+		expect(
+			await callTool(harness, "mcp__playwright__browser_navigate", { url: "http://127.0.0.1:8080" }),
+		).toBeUndefined();
+		expect(approvalOptions).toHaveLength(0);
+
+		expectBlocked(await callTool(harness, "mcp__github__create_issue", { title: "x" }), "Blocked by user");
+		expect(approvalOptions).toHaveLength(1);
 	});
 
 	it("lets an explicit mcp rule skip the annotation default", async () => {

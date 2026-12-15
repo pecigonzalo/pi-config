@@ -298,9 +298,18 @@ export function isFilesystemToolName(toolName: PermissionToolName): toolName is 
 	return FILESYSTEM_TOOLS.has(toolName as FilesystemToolName);
 }
 
+const MCP_TOOL_PREFIX = "mcp__";
+
 /** MCP tools are registered as `mcp__<server>__<tool>`; a bare `mcp` name is also accepted. */
 export function isMcpToolName(toolName: string): boolean {
-	return toolName === "mcp" || toolName.startsWith("mcp__");
+	return toolName === "mcp" || toolName.startsWith(MCP_TOOL_PREFIX);
+}
+
+/** Returns the server scope (`mcp__<server>`) for a namespaced MCP tool, or undefined for other names. */
+export function getMcpServerScope(toolName: string): string | undefined {
+	if (!toolName.startsWith(MCP_TOOL_PREFIX)) return undefined;
+	const separator = toolName.indexOf("__", MCP_TOOL_PREFIX.length);
+	return separator === -1 ? toolName : toolName.slice(0, separator);
 }
 
 export function dedupeStrings(items: string[]): string[] {

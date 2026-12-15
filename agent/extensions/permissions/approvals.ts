@@ -1,4 +1,5 @@
 import { bashPrefixMatchesCommand, pathMatchesPrefix } from "./matching";
+import { getMcpServerScope } from "./shared";
 import type {
 	ApprovalFile,
 	ApprovalRecord,
@@ -95,9 +96,10 @@ export function approvalsCoverTool(
 	agentName: string,
 	settings: ResolvedApprovalsSettings,
 ): boolean {
+	const mcpScope = getMcpServerScope(toolName);
 	return approvals.some((a) => {
 		if (a.scopeType !== "tool") return false;
-		if (a.tool !== "*" && a.tool !== toolName) return false;
+		if (a.tool !== "*" && a.tool !== toolName && a.tool !== mcpScope) return false;
 		if (settings.scopeByProject && a.projectRoot !== projectRoot) return false;
 		if (settings.scopeByAgent && a.agentName !== agentName) return false;
 		return true;

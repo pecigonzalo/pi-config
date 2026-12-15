@@ -18,7 +18,7 @@ Pi evaluates a rule-based permission policy in front of tool calls. Rules are ch
 
 A block is final for that call. Do not retry it, rephrase it, or split it into smaller calls to slip past the rule. Tell the user what was blocked and ask how to proceed.
 
-An ask means the user decides. "Allow once" covers that call only. The other options scope the approval to the session, to the whole tool, to a path, or permanently.
+An ask means the user decides. "Allow once" covers that call only. The other options scope the approval to the session, to the whole tool, to a path, or permanently. For a namespaced MCP tool (`mcp__<server>__<tool>`), allowing the tool covers every tool on that MCP server.
 
 The Bash prompt can also edit the command being allowed: the edited text matches exactly unless it ends with ` *`, which allows that prefix. Either edit applies to the session or permanently.
 

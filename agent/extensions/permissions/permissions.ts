@@ -187,6 +187,9 @@
  *   readOnlyHint: true, destructiveHint !== true      silent
  *   destructiveHint: false, openWorldHint: false      silent
  *
+ *   Allowing a namespaced MCP tool (`mcp__<server>__<tool>`) for the session or permanently
+ *   scopes the approval to the MCP server (`mcp__<server>`), so one prompt covers its tools.
+ *
  * Other extensions can observe policy changes on the shared event bus:
  *   pi.events.on("permissions:policy-changed", (data) => ...)
  *
@@ -265,6 +268,7 @@ import {
 	FILESYSTEM_TOOL_NAMES,
 	dedupeStrings,
 	formatPermissionStatus,
+	getMcpServerScope,
 	isFilesystemToolName,
 	isMcpToolName,
 	type ApprovalRecord,
@@ -592,6 +596,12 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 
 	const sessionAllows = new Set<string>();
 	const sessionPathApprovals: ApprovalRecord[] = [];
+
+	function isSessionAllowed(toolName: PermissionToolName): boolean {
+		if (sessionAllows.has(toolName)) return true;
+		const mcpScope = getMcpServerScope(toolName);
+		return mcpScope !== undefined && sessionAllows.has(mcpScope);
+	}
 	const sessionBashApprovals: ApprovalRecord[] = [];
 	const approvalsFile = path.join(getAgentDir(), "permissions-approvals.json");
 
@@ -1499,10 +1509,20 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 			? `Allow git repo permanently (${approvalTargets.gitRepoPath})`
 			: undefined;
 
+		const mcpScope = getMcpServerScope(toolName);
+		const allowScope = mcpScope ?? toolName;
+		const allowToolSessionLabel = mcpScope
+			? `Allow MCP server for this session (${mcpScope})`
+			: "Allow tool for this session";
+		const allowToolPermanentLabel = mcpScope
+			? `Allow MCP server permanently (${mcpScope})`
+			: "Allow tool permanently";
+		const allowLabel = mcpScope ? `MCP server ${mcpScope}` : toolName;
+
 		const allowChoices = [
 			allowOnceOption,
-			"Allow tool for this session",
-			"Allow tool permanently",
+			allowToolSessionLabel,
+			allowToolPermanentLabel,
 			...(allowTargetSessionLabel ? [allowTargetSessionLabel] : []),
 			...(allowTargetPermanentLabel ? [allowTargetPermanentLabel] : []),
 			...(allowParentFolderSessionLabel ? [allowParentFolderSessionLabel] : []),
@@ -1517,27 +1537,27 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 		const decision = await resolveApprovalChoice(choice, allowChoices, ctx);
 		if (decision.action === "block") return decision;
 
-		if (choice === "Allow tool for this session") {
-			sessionAllows.add(toolName);
+		if (choice === allowToolSessionLabel) {
+			sessionAllows.add(allowScope);
 			persistSessionState();
-			ctx.ui.notify(`✓ ${toolName} allowed for the rest of this session`, "info");
+			ctx.ui.notify(`✓ ${allowLabel} allowed for the rest of this session`, "info");
 		}
 
-		if (choice === "Allow tool permanently") {
+		if (choice === allowToolPermanentLabel) {
 			const previousApprovals = persistentApprovals;
 			persistentApprovals = dedupeApprovals([
 				...persistentApprovals,
 				{
-					tool: toolName,
+					tool: allowScope,
 					scopeType: "tool",
-					scopeValue: toolName,
+					scopeValue: allowScope,
 					projectRoot: approvalsSettings.scopeByProject ? projectRoot : undefined,
 					agentName: approvalsSettings.scopeByAgent ? agentName : undefined,
 					createdAt: Date.now(),
 				},
 			]);
 			if (saveApprovals(ctx)) {
-				ctx.ui.notify(`✓ ${toolName} allowed permanently`, "info");
+				ctx.ui.notify(`✓ ${allowLabel} allowed permanently`, "info");
 			} else {
 				persistentApprovals = previousApprovals;
 			}
@@ -2065,7 +2085,7 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 
 		if (toolName === "bash") {
 			return checkBashPermission(getCommandInput(input) ?? "", input, projectRoot, ctx);
-		} else if (sessionAllows.has(toolName)) {
+		} else if (isSessionAllowed(toolName)) {
 			return ALLOW_PERMISSION;
 		} else if (approvalsCoverTool(persistentApprovals, toolName, projectRoot, agentName, approvalsSettings)) {
 			return ALLOW_PERMISSION;
