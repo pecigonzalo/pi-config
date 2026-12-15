@@ -4029,7 +4029,22 @@ describe("sandbox prompt hint", () => {
 		expect(hint).toContain("Filesystem writes are limited to: ., /tmp/pi");
 		expect(hint).toContain("Protected paths blocked: read ./**/.env, ./**/.ssh/**; write ./**/.git/config");
 		expect(hint).toContain("Network: blocked");
-		expect(hint).toContain("TMPDIR=/tmp/pi");
+		expect(hint).toContain("Write temporary and cache files under $TMPDIR, not /tmp.");
+	});
+
+	it("hides compatibility tmp roots from the write list", () => {
+		const hint = formatSandboxPromptHint(
+			{
+				filesystem: {
+					allowWrite: ["/repo", "/tmp", "/private/tmp", "/tmp/pi"],
+				},
+			},
+			{ cwd: "/repo", tmpDir: "/tmp/pi" },
+		);
+
+		expect(hint).toContain("Filesystem writes are limited to: ., /tmp/pi");
+		expect(hint).not.toContain("/private/tmp");
+		expect(hint).toContain("Write temporary and cache files under $TMPDIR, not /tmp.");
 	});
 
 	it("keeps unrestricted network hints compact", () => {

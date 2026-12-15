@@ -257,6 +257,26 @@ function summarizeSandboxNetwork(network: SandboxRuntimeConfigLike["network"]): 
 }
 
 /**
+ * Compatibility tmp roots stay writable for tools that hardcode them, but the hint must not
+ * advertise them, or the agent keeps choosing /tmp over $TMPDIR.
+ */
+function getHiddenHintWritePaths(tmpDir: string | undefined, cwd: string | undefined): Set<string> {
+	const hidden = new Set(getCompatWritePaths());
+	if (tmpDir) {
+		for (const alias of existingPathAliases(path.resolve(cwd ?? process.cwd(), tmpDir))) {
+			hidden.delete(alias);
+		}
+	}
+	return hidden;
+}
+
+function isHiddenHintWritePath(value: string, hidden: Set<string>, cwd: string | undefined): boolean {
+	if (hidden.size === 0 || value.includes("*")) return false;
+	const resolved = path.resolve(cwd ?? process.cwd(), value);
+	return existingPathAliases(resolved).some((alias) => hidden.has(alias));
+}
+
+/**
  * Returns a compact prompt hint that helps the agent avoid predictable sandbox denials.
  */
 export function formatSandboxPromptHint(
@@ -264,9 +284,13 @@ export function formatSandboxPromptHint(
 	options: { reason?: string; tmpDir?: string; cwd?: string } = {},
 ): string {
 	const filesystem = config.filesystem ?? {};
+	const hiddenWritePaths = getHiddenHintWritePaths(options.tmpDir, options.cwd);
+	const visibleAllowWrite = filesystem.allowWrite?.filter(
+		(value) => !isHiddenHintWritePath(value, hiddenWritePaths, options.cwd),
+	);
 	const lines = [
 		`Sandbox hint for bash: OS sandbox is active${options.reason ? ` (${options.reason})` : ""}.`,
-		`- Filesystem writes are limited to: ${summarizeSandboxHintItems(filesystem.allowWrite, options.cwd)}.`,
+		`- Filesystem writes are limited to: ${summarizeSandboxHintItems(visibleAllowWrite, options.cwd)}.`,
 	];
 	const denyRead = summarizeSandboxHintItems(filesystem.denyRead, options.cwd);
 	const denyWrite = summarizeSandboxHintItems(filesystem.denyWrite, options.cwd);
@@ -277,9 +301,7 @@ export function formatSandboxPromptHint(
 
 	lines.push(`- Network: ${summarizeSandboxNetwork(config.network)}.`);
 	if (options.tmpDir) {
-		lines.push(
-			`- Prefer temporary/cache writes under TMPDIR=${formatSandboxHintPath(options.tmpDir, options.cwd)}.`,
-		);
+		lines.push("- Write temporary and cache files under $TMPDIR, not /tmp.");
 	}
 	lines.push("- If a command needs broader filesystem or network access, ask instead of retrying blocked variants.");
 
