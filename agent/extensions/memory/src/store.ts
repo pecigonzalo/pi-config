@@ -1,6 +1,4 @@
-import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export const MEMORY_TYPES = ["user", "feedback", "project", "reference"] as const;
@@ -57,34 +55,14 @@ export function isMemoryType(value: string): value is MemoryType {
 	return (MEMORY_TYPES as readonly string[]).includes(value);
 }
 
-export function findProjectRoot(cwd: string): string {
-	let dir = resolve(cwd);
+export function memoryRoot(sessionDir: string): string {
+	const trimmed = sessionDir.trim();
 
-	for (;;) {
-		if (existsSync(join(dir, ".git"))) {
-			return dir;
-		}
-
-		const parent = dirname(dir);
-		if (parent === dir) {
-			return resolve(cwd);
-		}
-
-		dir = parent;
+	if (!trimmed) {
+		throw new Error("Memory requires a persistent session directory. Start Pi without --no-session.");
 	}
-}
 
-export function projectSlug(root: string): string {
-	return root.replace(/[^A-Za-z0-9]/g, "-");
-}
-
-export function memoryBaseDir(): string {
-	const override = process.env.PI_MEMORY_DIR;
-	return override ? resolve(override) : join(homedir(), ".pi", "agent", "memory");
-}
-
-export function storeRoot(cwd: string): string {
-	return join(memoryBaseDir(), projectSlug(findProjectRoot(cwd)));
+	return join(resolve(trimmed), "memory");
 }
 
 export function indexPath(root: string): string {

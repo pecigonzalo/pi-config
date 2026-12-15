@@ -5,9 +5,9 @@ import {
 	deleteMemory,
 	isMemoryType,
 	MEMORY_TYPES,
+	memoryRoot,
 	readIndex,
 	readMemory,
-	storeRoot,
 	updateMemory,
 	type MemoryEntry,
 	type MemoryType,
@@ -127,8 +127,12 @@ export interface MemoryView {
 	lines: string[];
 }
 
+function rootFor(ctx: ExtensionContext): string {
+	return memoryRoot(ctx.sessionManager.getSessionDir());
+}
+
 function view(kind: string, title: string, lines: string[], ctx: ExtensionContext): MemoryView {
-	const header = `${title} · ${storeRoot(ctx.cwd)}`;
+	const header = `${title} · ${rootFor(ctx)}`;
 	return { kind, title, lines: [header, ...lines] };
 }
 
@@ -143,7 +147,7 @@ function resolveOrThrow(entries: ReadonlyArray<MemoryEntry>, target: string): Me
 }
 
 async function showMemory(pi: ExtensionAPI, ctx: ExtensionContext, target: string): Promise<void> {
-	const root = storeRoot(ctx.cwd);
+	const root = rootFor(ctx);
 	const entries = await readIndex(root);
 	const resolved = resolveOrThrow(entries, target);
 	const { entry, body } = await readMemory(root, resolved.id);
@@ -159,7 +163,7 @@ export function formatListLines(entries: ReadonlyArray<MemoryEntry>): string[] {
 }
 
 async function listMemory(pi: ExtensionAPI, ctx: ExtensionContext): Promise<void> {
-	const entries = await readIndex(storeRoot(ctx.cwd));
+	const entries = await readIndex(rootFor(ctx));
 	const lines = formatListLines(entries);
 
 	pi.appendEntry<MemoryView>("memory-view", view("list", `memory (${entries.length})`, lines, ctx));
@@ -170,7 +174,7 @@ function entryLabel(entry: MemoryEntry): string {
 }
 
 async function addFlow(pi: ExtensionAPI, ctx: ExtensionContext): Promise<void> {
-	const root = storeRoot(ctx.cwd);
+	const root = rootFor(ctx);
 	const title = (
 		await ctx.ui.input("Memory title", "Short, imperative, for example No measurements in code comments")
 	)?.trim();
@@ -202,7 +206,7 @@ async function addFlow(pi: ExtensionAPI, ctx: ExtensionContext): Promise<void> {
 }
 
 async function editFlow(pi: ExtensionAPI, ctx: ExtensionContext, target: string): Promise<void> {
-	const root = storeRoot(ctx.cwd);
+	const root = rootFor(ctx);
 	const entries = await readIndex(root);
 	const resolved = resolveOrThrow(entries, target);
 	const current = await readMemory(root, resolved.id);
@@ -226,7 +230,7 @@ async function editFlow(pi: ExtensionAPI, ctx: ExtensionContext, target: string)
 }
 
 async function deleteFlow(pi: ExtensionAPI, ctx: ExtensionContext, target: string): Promise<void> {
-	const root = storeRoot(ctx.cwd);
+	const root = rootFor(ctx);
 	const entries = await readIndex(root);
 	const resolved = resolveOrThrow(entries, target);
 	const confirmed = await ctx.ui.confirm(`Delete ${resolved.id}?`, resolved.title);
@@ -241,7 +245,7 @@ async function deleteFlow(pi: ExtensionAPI, ctx: ExtensionContext, target: strin
 }
 
 async function browseFlow(pi: ExtensionAPI, ctx: ExtensionContext): Promise<void> {
-	const entries = await readIndex(storeRoot(ctx.cwd));
+	const entries = await readIndex(rootFor(ctx));
 	const labels = entries.map(entryLabel);
 	const picked = await ctx.ui.select(`Memory (${entries.length})`, [...labels, "Add new memory"]);
 

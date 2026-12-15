@@ -3,7 +3,7 @@ import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { MEMORY_COMMAND_COMPLETIONS, runMemoryCommand, type MemoryView } from "./src/commands.ts";
 import { renderMemorySection } from "./src/prompt.ts";
-import { isInside, memoryBaseDir, readIndex, storeRoot } from "./src/store.ts";
+import { isInside, memoryRoot, readIndex } from "./src/store.ts";
 import { memoryQueryTool, memoryTool } from "./src/tools.ts";
 
 export function memoryPathFromToolCall(toolName: string, input: unknown): string | undefined {
@@ -40,7 +40,13 @@ function renderMemoryView(entry: { data?: MemoryView }, expanded: boolean, theme
 
 export default function memoryExtension(pi: ExtensionAPI) {
 	pi.on("before_agent_start", async (event, ctx) => {
-		const entries = await readIndex(storeRoot(ctx.cwd));
+		const sessionDir = ctx.sessionManager.getSessionDir();
+
+		if (!sessionDir) {
+			return;
+		}
+
+		const entries = await readIndex(memoryRoot(sessionDir));
 		const section = renderMemorySection(entries);
 
 		if (section) {
@@ -55,7 +61,9 @@ export default function memoryExtension(pi: ExtensionAPI) {
 			return;
 		}
 
-		if (isInside(memoryBaseDir(), resolve(ctx.cwd, target))) {
+		const sessionDir = ctx.sessionManager.getSessionDir();
+
+		if (sessionDir && isInside(memoryRoot(sessionDir), resolve(ctx.cwd, target))) {
 			return {
 				block: true,
 				reason: 'Memory files are managed by the memory tool. Use { action: "add" | "update" | "delete" } instead of editing them.',

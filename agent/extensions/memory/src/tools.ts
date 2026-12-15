@@ -30,7 +30,7 @@ export const memoryTool = defineTool({
 		return renderCallLine("memory", memoryCallSummary(args as MemoryMutation), theme);
 	},
 	async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-		return runMutation(ctx.cwd, params as MemoryMutation);
+		return runMutation(ctx.sessionManager.getSessionDir(), params as MemoryMutation);
 	},
 });
 
@@ -53,6 +53,6 @@ export const memoryQueryTool = defineTool({
 		return renderQueryResult(result, expanded, theme);
 	},
 	async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-		return runQuery(ctx.cwd, params as MemoryQuery);
+		return runQuery(ctx.sessionManager.getSessionDir(), params as MemoryQuery);
 	},
 });

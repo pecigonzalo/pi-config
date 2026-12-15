@@ -7,9 +7,9 @@ import {
 	deleteMemory,
 	deriveDescription,
 	duplicatePairs,
-	findProjectRoot,
 	indexPath,
 	isInside,
+	memoryRoot,
 	readIndex,
 	readMemory,
 	renderIndex,
@@ -190,14 +190,12 @@ describe("paths", () => {
 		expect(isInside(root, root)).toBe(true);
 	});
 
-	it("finds the git root", async () => {
-		const nested = join(root, "packages", "web");
-		await writeFile(indexPath(root), "");
-		const { mkdir } = await import("node:fs/promises");
-		await mkdir(join(root, ".git"), { recursive: true });
-		await mkdir(nested, { recursive: true });
+	it("places memories inside the session directory", () => {
+		expect(memoryRoot(join(root, "sessions", "--repo--"))).toBe(join(root, "sessions", "--repo--", "memory"));
+	});
 
-		expect(findProjectRoot(nested)).toBe(root);
+	it("rejects an ephemeral session directory", () => {
+		expect(() => memoryRoot("  ")).toThrow("persistent session directory");
 	});
 });
 

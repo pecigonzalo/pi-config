@@ -1,0 +1,12 @@
+{
+	"name": "worktree-sessions",
+	"private": true,
+	"pi": {
+		"extensions": [
+			"./index.ts"
+		]
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-coding-agent": "*"
+	}
+}

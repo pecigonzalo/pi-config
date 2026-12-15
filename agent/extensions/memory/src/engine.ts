@@ -4,8 +4,8 @@ import {
 	deleteMemory,
 	duplicatePairs,
 	readIndex,
+	memoryRoot,
 	readMemory,
-	storeRoot,
 	updateMemory,
 	type MemoryType,
 } from "./store.ts";
@@ -20,8 +20,8 @@ function requireId(params: { id?: string }): string {
 	return params.id;
 }
 
-export async function runMutation(cwd: string, params: MemoryMutation) {
-	const root = storeRoot(cwd);
+export async function runMutation(sessionDir: string, params: MemoryMutation) {
+	const root = memoryRoot(sessionDir);
 
 	switch (params.action) {
 		case "add": {
@@ -119,8 +119,8 @@ export async function runMutation(cwd: string, params: MemoryMutation) {
 	throw new Error(`Unknown action "${params.action}".`);
 }
 
-export async function runQuery(cwd: string, params: MemoryQuery) {
-	const root = storeRoot(cwd);
+export async function runQuery(sessionDir: string, params: MemoryQuery) {
+	const root = memoryRoot(sessionDir);
 	const all = await readIndex(root);
 
 	if (params.action === "list") {
