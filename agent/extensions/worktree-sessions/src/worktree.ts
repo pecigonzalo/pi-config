@@ -212,6 +212,32 @@ async function ensureInfoExclude(commonDir: string): Promise<void> {
 	}
 }
 
+export async function findWorktree(cwd: string, name: string): Promise<WorktreeInfo> {
+	const worktreeName = validateWorktreeName(name);
+	const repository = await resolveRepository(cwd);
+	const target = worktreeLocation(repository.root, worktreeName);
+	const list = await listWorktrees(cwd);
+	const found = findWorktreeInList(list, target, worktreeName);
+
+	if (!found) {
+		throw new Error(`No worktree named "${worktreeName}".`);
+	}
+
+	return found;
+}
+
+function findWorktreeInList(
+	worktrees: ReadonlyArray<WorktreeInfo>,
+	target: string,
+	name: string,
+): WorktreeInfo | undefined {
+	return (
+		worktrees.find((worktree) => samePath(worktree.path, target)) ??
+		worktrees.find((worktree) => worktree.branch === name) ??
+		worktrees.find((worktree) => basename(worktree.path) === name)
+	);
+}
+
 export async function ensureWorktree(cwd: string, name: string, baseRef?: string): Promise<WorktreeCreateResult> {
 	const worktreeName = validateWorktreeName(name);
 	const repository = await resolveRepository(cwd);
@@ -271,10 +297,7 @@ export async function removeWorktree(
 	const repository = await resolveRepository(cwd);
 	const list = await listWorktrees(cwd);
 	const target = worktreeLocation(repository.root, worktreeName);
-	const found =
-		list.find((worktree) => samePath(worktree.path, target)) ??
-		list.find((worktree) => worktree.branch === worktreeName) ??
-		list.find((worktree) => basename(worktree.path) === worktreeName);
+	const found = findWorktreeInList(list, target, worktreeName);
 
 	if (!found) {
 		throw new Error(`No worktree named "${worktreeName}".`);

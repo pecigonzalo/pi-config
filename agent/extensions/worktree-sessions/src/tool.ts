@@ -56,6 +56,7 @@ export function registerWorktreeTool(pi: ExtensionAPI): void {
 			"The task cwd must resolve inside the current directory, so create and run worktree tasks from the repository root.",
 			"Worktrees live under <repo>/.pi/worktree/<name> and reuse an existing branch with that name, or create it from base or the current HEAD.",
 			"Removing a worktree keeps its branch unless you delete it with git.",
+			"The /worktree switch <name> command forks the current session into a worktree; tools cannot replace the active session.",
 		],
 		parameters: WorktreeParams,
 		annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },

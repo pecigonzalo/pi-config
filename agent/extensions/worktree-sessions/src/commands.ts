@@ -1,22 +1,34 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { existsSync, realpathSync, rmSync } from "node:fs";
+import { resolve } from "node:path";
+import {
+	getAgentDir,
+	SessionManager,
+	type ExtensionAPI,
+	type ExtensionCommandContext,
+} from "@earendil-works/pi-coding-agent";
+import { defaultSessionDir } from "./link.ts";
 import {
 	ensureWorktree,
+	findWorktree,
 	listWorktrees,
 	removeWorktree,
+	resolveRepository,
 	type WorktreeCreateResult,
 	type WorktreeInfo,
 	type WorktreeRemoveResult,
-} from "./worktree";
+} from "./worktree.ts";
 
 export type WorktreeCommand =
 	| { kind: "list" }
 	| { kind: "create"; name: string; base?: string }
 	| { kind: "remove"; name: string; force: boolean }
+	| { kind: "switch"; name: string }
 	| { kind: "error"; message: string };
 
 export const WORKTREE_COMMAND_COMPLETIONS = [
 	{ value: "list", label: "list", description: "List worktrees for this repository" },
 	{ value: "add ", label: "add <name> [base]", description: "Create a worktree and branch" },
+	{ value: "switch ", label: "switch <name>", description: "Fork the current session into a worktree" },
 	{ value: "remove ", label: "remove <name>", description: "Remove a worktree, keeping its branch" },
 ];
 
@@ -25,6 +37,7 @@ const HELP = [
 	"  /worktree                     list worktrees",
 	"  /worktree list                list worktrees",
 	"  /worktree add <name> [base]   create a worktree and branch from base or HEAD",
+	"  /worktree switch <name>       fork the current session into a worktree",
 	"  /worktree remove <name> [--force]",
 ].join("\n");
 
@@ -53,6 +66,21 @@ export function parseWorktreeCommand(args: string): WorktreeCommand {
 			}
 
 			return base ? { kind: "create", name, base } : { kind: "create", name };
+		}
+		case "switch":
+		case "enter":
+		case "checkout": {
+			const [name, ...extra] = rest;
+
+			if (!name) {
+				return { kind: "error", message: "switch needs a worktree name." };
+			}
+
+			if (extra.length > 0) {
+				return { kind: "error", message: "switch takes one worktree name." };
+			}
+
+			return { kind: "switch", name };
 		}
 		case "remove":
 		case "rm": {
@@ -102,7 +130,84 @@ export function formatRemoveResult(name: string, result: WorktreeRemoveResult): 
 	return `Removed worktree "${name}" at ${result.path}.${branch}`;
 }
 
-async function runCommand(pi: ExtensionAPI, args: string, ctx: ExtensionContext): Promise<void> {
+export function forkSessionIntoWorktree(options: {
+	sourceSessionFile: string;
+	worktreePath: string;
+	sessionDir?: string;
+}): string {
+	try {
+		const manager = SessionManager.forkFrom(options.sourceSessionFile, options.worktreePath, options.sessionDir);
+		const sessionFile = manager.getSessionFile();
+
+		if (!sessionFile) {
+			throw new Error("Pi did not allocate a session file for the worktree.");
+		}
+
+		return sessionFile;
+	} catch (error) {
+		const detail = error instanceof Error ? error.message : String(error);
+		throw new Error(`Could not fork the current session into the worktree: ${detail}`);
+	}
+}
+
+function pathKey(value: string): string {
+	try {
+		return realpathSync(value);
+	} catch {
+		return resolve(value);
+	}
+}
+
+function resolveForkSessionDir(ctx: ExtensionCommandContext, repoRoot: string): string {
+	const sessionDir = ctx.sessionManager.getSessionDir();
+	const agentDir = getAgentDir();
+	const defaultDir = defaultSessionDir(ctx.cwd, agentDir);
+
+	if (resolve(sessionDir) !== resolve(defaultDir)) {
+		return sessionDir;
+	}
+
+	return defaultSessionDir(repoRoot, agentDir);
+}
+
+async function switchToWorktree(ctx: ExtensionCommandContext, name: string): Promise<void> {
+	await ctx.waitForIdle();
+
+	const sourceSessionFile = ctx.sessionManager.getSessionFile();
+
+	if (!sourceSessionFile || !existsSync(sourceSessionFile)) {
+		throw new Error(
+			"Switching worktrees requires a saved session. Send a message first and do not use --no-session.",
+		);
+	}
+
+	const worktree = await findWorktree(ctx.cwd, name);
+
+	if (pathKey(ctx.cwd) === pathKey(worktree.path)) {
+		ctx.ui.notify(`Already in worktree "${name}" at ${worktree.path}.`, "info");
+		return;
+	}
+
+	const repository = await resolveRepository(ctx.cwd);
+	const sessionDir = resolveForkSessionDir(ctx, repository.root);
+	const forkFile = forkSessionIntoWorktree({
+		sourceSessionFile,
+		worktreePath: worktree.path,
+		sessionDir,
+	});
+	const result = await ctx.switchSession(forkFile, {
+		withSession: async (replacementCtx) => {
+			replacementCtx.ui.notify(`Switched to worktree "${name}" at ${worktree.path}.`, "info");
+		},
+	});
+
+	if (result.cancelled) {
+		rmSync(forkFile, { force: true });
+		ctx.ui.notify("Worktree switch cancelled.", "warning");
+	}
+}
+
+async function runCommand(pi: ExtensionAPI, args: string, ctx: ExtensionCommandContext): Promise<void> {
 	const command = parseWorktreeCommand(args);
 
 	try {
@@ -115,6 +220,10 @@ async function runCommand(pi: ExtensionAPI, args: string, ctx: ExtensionContext)
 			case "create": {
 				const result = await ensureWorktree(ctx.cwd, command.name, command.base);
 				ctx.ui.notify(formatCreateResult(command.name, result), "info");
+				return;
+			}
+			case "switch": {
+				await switchToWorktree(ctx, command.name);
 				return;
 			}
 			case "remove": {
@@ -134,7 +243,7 @@ async function runCommand(pi: ExtensionAPI, args: string, ctx: ExtensionContext)
 export function registerWorktreeCommand(pi: ExtensionAPI): void {
 	pi.registerCommand("worktree", {
 		description:
-			"List, create, or remove git worktrees. Usage: /worktree [list|add <name> [base]|remove <name> [--force]]",
+			"List, create, switch to, or remove git worktrees. Usage: /worktree [list|add <name> [base]|switch <name>|remove <name> [--force]]",
 		getArgumentCompletions: (prefix) => {
 			const trimmed = prefix.trim();
 			return WORKTREE_COMMAND_COMPLETIONS.filter((item) => item.value.startsWith(trimmed));
@@ -146,6 +255,7 @@ export function registerWorktreeCommand(pi: ExtensionAPI): void {
 }
 
 export const __test__ = {
+	forkSessionIntoWorktree,
 	formatCreateResult,
 	formatRemoveResult,
 	formatWorktreeList,
