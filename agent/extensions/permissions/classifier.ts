@@ -285,6 +285,11 @@ export interface ClassifierDecision {
 	outputTokens?: number;
 }
 
+/** Decisions from one parent tool call, such as a codemode script, saved as one entry. */
+export interface ClassifierDecisionBatch {
+	decisions: ClassifierDecision[];
+}
+
 /**
  * Records one decision through the caller's recorder. The recorder appends a session entry. A
  * failure here must never change the permission decision.

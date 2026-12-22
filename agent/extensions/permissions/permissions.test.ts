@@ -2980,6 +2980,55 @@ describe("permissions extension sandbox lifecycle", () => {
 		});
 	});
 
+	it("batches decisions from nested tool calls into one entry when the parent call ends", async () => {
+		const harness = await createHarness({
+			mode: "auto",
+			approvalSelection: (choices) => choices[0],
+		});
+		const toolCall = firstToolCall(harness);
+		const parentToolCallId = "call_codemode";
+		for (const command of ["for f in *; do echo $f; done", "for g in *; do echo $g; done"]) {
+			await toolCall({ toolName: "bash", input: { command }, parentToolCallId }, harness.ctx);
+		}
+
+		const decisionEntries = () =>
+			harness.appendedEntries.filter((entry) => entry.customType === "permissions-classifier");
+		expect(decisionEntries()).toHaveLength(0);
+
+		const executionEnd = harness.handlers.get("tool_execution_end")?.[0];
+		if (!executionEnd) throw new Error("tool_execution_end handler was not registered");
+		await executionEnd({ toolCallId: "call_other" }, harness.ctx);
+		expect(decisionEntries()).toHaveLength(0);
+
+		await executionEnd({ toolCallId: parentToolCallId }, harness.ctx);
+		expect(decisionEntries()).toHaveLength(1);
+		expect(decisionEntries()[0]?.data).toMatchObject({
+			decisions: [
+				{ toolName: "bash", command: "for f in *; do echo $f; done" },
+				{ toolName: "bash", command: "for g in *; do echo $g; done" },
+			],
+		});
+	});
+
+	it("keeps a single nested decision in the single-decision entry shape", async () => {
+		const harness = await createHarness({
+			mode: "auto",
+			approvalSelection: (choices) => choices[0],
+		});
+		const parentToolCallId = "call_codemode";
+		await firstToolCall(harness)(
+			{ toolName: "bash", input: { command: "for f in *; do echo $f; done" }, parentToolCallId },
+			harness.ctx,
+		);
+		const executionEnd = harness.handlers.get("tool_execution_end")?.[0];
+		if (!executionEnd) throw new Error("tool_execution_end handler was not registered");
+		await executionEnd({ toolCallId: parentToolCallId }, harness.ctx);
+
+		const decisions = harness.appendedEntries.filter((entry) => entry.customType === "permissions-classifier");
+		expect(decisions).toHaveLength(1);
+		expect(decisions[0]?.data).toMatchObject({ decision: "escalate" });
+	});
+
 	it("blocks the call when the classifier has no answer and onUnavailable is deny", async () => {
 		const harness = await createHarness({
 			mode: "auto",

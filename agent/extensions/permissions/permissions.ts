@@ -215,7 +215,11 @@ import { fileURLToPath } from "node:url";
 import { activePolicy, getAnnotationPolicy, getClassifierSettings, loadConfig, readJsonFile } from "./config";
 import { writeApprovalFileAtomic } from "./approval-store";
 import { findBashEnvPathHit } from "./bash-env-paths";
-import { classifyPermissionRequest as classifyPermissionRequestDefault, CLASSIFIER_DECISION_ENTRY } from "./classifier";
+import {
+	classifyPermissionRequest as classifyPermissionRequestDefault,
+	CLASSIFIER_DECISION_ENTRY,
+	type ClassifierDecision,
+} from "./classifier";
 import { renderDecision } from "./decision-renderer";
 import {
 	approvalsCoverBash,
@@ -592,6 +596,9 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 
 	const sessionAllows = new Set<string>();
 	const sessionPathApprovals: ApprovalRecord[] = [];
+	// Decisions from nested tool calls wait here until their parent call ends, so the transcript
+	// shows one entry per batch instead of one entry per call.
+	const pendingClassifierDecisions = new Map<string, ClassifierDecision[]>();
 
 	function isSessionAllowed(toolName: PermissionToolName): boolean {
 		if (sessionAllows.has(toolName)) return true;
@@ -1197,6 +1204,7 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 
 	pi.on("session_tree", async (_event, ctx) => {
 		sandboxLifecycleGeneration++;
+		pendingClassifierDecisions.clear();
 		sandboxHealthMonitor.reset();
 		reload(ctx);
 		reconstructSessionState(ctx);
@@ -1207,6 +1215,9 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 
 	pi.on("session_shutdown", async (_event, ctx) => {
 		sandboxLifecycleGeneration++;
+		for (const parentToolCallId of [...pendingClassifierDecisions.keys()]) {
+			flushClassifierBatch(parentToolCallId);
+		}
 		const shouldResetSandbox = sandboxState.kind === "active" && sandboxRuntime !== undefined;
 		sandboxState = { kind: "inactive", reason: "inactive", fallbackMode: "normal" };
 		clearSandboxEnv();
@@ -1762,6 +1773,23 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 		return note ? `${note} (auto mode: ${reason})` : `Auto mode: ${reason}`;
 	}
 
+	function recordClassifierDecision(decision: ClassifierDecision, parentToolCallId: string | undefined): void {
+		if (!parentToolCallId) {
+			pi.appendEntry(CLASSIFIER_DECISION_ENTRY, decision);
+			return;
+		}
+		const batch = pendingClassifierDecisions.get(parentToolCallId);
+		if (batch) batch.push(decision);
+		else pendingClassifierDecisions.set(parentToolCallId, [decision]);
+	}
+
+	function flushClassifierBatch(parentToolCallId: string): void {
+		const decisions = pendingClassifierDecisions.get(parentToolCallId);
+		if (!decisions || decisions.length === 0) return;
+		pendingClassifierDecisions.delete(parentToolCallId);
+		pi.appendEntry(CLASSIFIER_DECISION_ENTRY, decisions.length === 1 ? decisions[0] : { decisions });
+	}
+
 	async function maybeAutoApprove(
 		toolName: PermissionToolName,
 		input: PermissionToolInput,
@@ -1771,6 +1799,7 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 		ctx: ExtensionContext,
 		parsedCommand?: ParsedCommand,
 		note?: string,
+		parentToolCallId?: string,
 	): Promise<AutoApproveOutcome> {
 		if (mode !== "auto" || rule.autoReview === false) return { approved: false };
 		const verdict = await classifyPermissionRequest({
@@ -1780,7 +1809,7 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 			command,
 			parsedCommand,
 			note,
-			record: (decision) => pi.appendEntry(CLASSIFIER_DECISION_ENTRY, decision),
+			record: (decision) => recordClassifierDecision(decision, parentToolCallId),
 			ctx,
 			settings: getClassifierSettings(config),
 		});
@@ -1796,6 +1825,7 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 		input: PermissionToolInput,
 		projectRoot: string,
 		ctx: ExtensionContext,
+		parentToolCallId?: string,
 	): Promise<PermissionDecision> {
 		const blockBashSegment = (rule: Rule): PermissionDecision => {
 			const reason = rule.reason ?? `Blocked by permissions policy (profile: ${agentName})`;
@@ -1909,6 +1939,7 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 						ctx,
 						unapprovedParsed,
 						note,
+						parentToolCallId,
 					);
 			if (auto.approved) return ALLOW_PERMISSION;
 			const unavailable = unavailableClassifierDecision(auto, ctx);
@@ -1943,6 +1974,7 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 						ctx,
 						unapprovedParsed,
 						note,
+						parentToolCallId,
 					);
 					if (auto.approved) return ALLOW_PERMISSION;
 					const unavailable = unavailableClassifierDecision(auto, ctx);
@@ -2075,12 +2107,13 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 		input: PermissionToolInput,
 		projectRoot: string,
 		ctx: ExtensionContext,
+		parentToolCallId?: string,
 	): Promise<PermissionDecision> {
 		const policy = activePolicy(configWithModeOverride(), agentName, profileName);
 		const annotationPolicy = getAnnotationPolicy(config);
 
 		if (toolName === "bash") {
-			return checkBashPermission(getCommandInput(input) ?? "", input, projectRoot, ctx);
+			return checkBashPermission(getCommandInput(input) ?? "", input, projectRoot, ctx, parentToolCallId);
 		} else if (isSessionAllowed(toolName)) {
 			return ALLOW_PERMISSION;
 		} else if (approvalsCoverTool(persistentApprovals, toolName, projectRoot, agentName, approvalsSettings)) {
@@ -2140,7 +2173,17 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 						}
 					}
 				}
-				const auto = await maybeAutoApprove(toolName, input, rule, undefined, policy.mode, ctx);
+				const auto = await maybeAutoApprove(
+					toolName,
+					input,
+					rule,
+					undefined,
+					policy.mode,
+					ctx,
+					undefined,
+					undefined,
+					parentToolCallId,
+				);
 				if (auto.approved) return ALLOW_PERMISSION;
 				const unavailable = unavailableClassifierDecision(auto, ctx);
 				if (unavailable) return unavailable;
@@ -2219,7 +2262,17 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 			const reason = annotationRiskReason(toolAnnotations(toolName), annotationPolicy.askWhenUnannotated);
 			if (reason) {
 				const syntheticRule: Rule = { tool: toolName, action: "ask", reason: `Unclassified tool ${reason}` };
-				const auto = await maybeAutoApprove(toolName, input, syntheticRule, undefined, policy.mode, ctx);
+				const auto = await maybeAutoApprove(
+					toolName,
+					input,
+					syntheticRule,
+					undefined,
+					policy.mode,
+					ctx,
+					undefined,
+					undefined,
+					parentToolCallId,
+				);
 				if (auto.approved) return ALLOW_PERMISSION;
 				const unavailable = unavailableClassifierDecision(auto, ctx);
 				if (unavailable) return unavailable;
@@ -2260,8 +2313,12 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 			: asPermissionToolInput(event.input);
 		const toolName: PermissionToolName = event.toolName;
 		const projectRoot = canonicalizePath(ctx.cwd);
-		const decision = await checkToolPermission(toolName, input, projectRoot, ctx);
+		const decision = await checkToolPermission(toolName, input, projectRoot, ctx, event.parentToolCallId);
 		return toToolCallResult(decision);
+	});
+
+	pi.on("tool_execution_end", (event) => {
+		flushClassifierBatch(event.toolCallId);
 	});
 
 	pi.on("resources_discover", () => {

@@ -10,6 +10,18 @@ const view = (expanded: boolean) => ({
 
 const decisionEntry = (data: unknown) => ({ data }) as never;
 
+const allowDecision = (confidence: number, command: string) => ({
+	decision: "allow",
+	confidence,
+	rationale: `low risk (destructive=0.04)`,
+	toolName: "bash",
+	command,
+	conditions: [],
+});
+
+const renderText = (component: unknown, width = 200): string =>
+	(component as { render: (width: number) => string[] }).render(width).join("\n");
+
 describe("renderDecision", () => {
 	test("renders a compact line for an allow", () => {
 		const component = renderDecision(
@@ -46,6 +58,50 @@ describe("renderDecision", () => {
 		);
 
 		expect(component).toBeDefined();
+	});
+
+	test("summarizes a batch of allows in one line", () => {
+		const component = renderDecision(
+			decisionEntry({
+				decisions: [
+					allowDecision(0.91, "uvx copier copy ./dotnet"),
+					allowDecision(0.89, "uvx copier copy ./kotlin"),
+				],
+			}),
+			view(false) as never,
+			theme as never,
+		);
+
+		const lines = renderText(component).split("\n");
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toContain("allow 2 calls 0.89–0.91 low risk");
+	});
+
+	test("lists every decision and condition when a batch is expanded", () => {
+		const component = renderDecision(
+			decisionEntry({
+				decisions: [
+					allowDecision(0.91, "uvx copier copy ./dotnet"),
+					{
+						decision: "escalate",
+						rationale: "destructive risk 0.92",
+						toolName: "bash",
+						command: "python3 -c 'delete'",
+						conditions: [
+							{ id: "destructive", probability: 0.92, threshold: 0.3, side: "at_most", result: "fail" },
+						],
+					},
+				],
+			}),
+			view(true) as never,
+			theme as never,
+		);
+
+		const text = renderText(component);
+		expect(text).toContain("allow 1 of 2 calls");
+		expect(text).toContain("command: uvx copier copy ./dotnet");
+		expect(text).toContain("command: python3 -c 'delete'");
+		expect(text).toContain("destructive p=0.92 < 0.3 fail");
 	});
 
 	test("renders a placeholder when the entry has no data", () => {
