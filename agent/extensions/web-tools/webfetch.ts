@@ -8,6 +8,7 @@ import {
 	createTimedSignal,
 	createToolUserAgent,
 	decodeBuffer,
+	describeError,
 	detectContentKind,
 	type ContentKind,
 	type TimedSignal,
@@ -20,14 +21,13 @@ import {
 	normalizeWhitespace,
 	clipText,
 	persistFullOutput,
+	retryWithSignal,
 	DEFAULT_TIMEOUT_SECONDS,
 	MAX_TIMEOUT_SECONDS,
 	WEB_TOOLS_NAMESPACE,
 } from "./shared";
 
 const MAX_FETCH_BYTES = 2 * 1024 * 1024; // 2MB raw response cap before normalization.
-const MAX_FETCH_ATTEMPTS = 3;
-const RETRY_DELAY_MS = 250;
 const MIN_PRIMARY_CONTENT_LENGTH = 200;
 
 export const WebfetchParams = Type.Object(
@@ -268,28 +268,6 @@ function extractTitle(html: string): string | undefined {
 	return normalized || undefined;
 }
 
-function describeFetchError(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
-}
-
-function waitForRetry(delayMs: number, signal: AbortSignal): Promise<void> {
-	return new Promise((resolve) => {
-		if (signal.aborted) {
-			resolve();
-			return;
-		}
-
-		let timer: ReturnType<typeof setTimeout>;
-		const finish = () => {
-			clearTimeout(timer);
-			signal.removeEventListener("abort", finish);
-			resolve();
-		};
-		timer = setTimeout(finish, delayMs);
-		signal.addEventListener("abort", finish, { once: true });
-	});
-}
-
 async function fetchWithRetry(
 	fetchImpl: (input: string | URL | Request, init?: RequestInit) => Promise<Response>,
 	url: string,
@@ -298,32 +276,17 @@ async function fetchWithRetry(
 	timeoutSeconds: number,
 	onProgress?: (message: string) => void,
 ): Promise<Response> {
-	let lastError: unknown;
-	for (let attempt = 1; attempt <= MAX_FETCH_ATTEMPTS; attempt++) {
-		try {
-			return await fetchImpl(url, init);
-		} catch (error) {
-			if (timedSignal.didTimeout()) {
-				throw new Error(`webfetch timed out after ${timeoutSeconds}s`);
-			}
-			if (timedSignal.signal.aborted) {
-				throw new Error(`webfetch failed: ${describeFetchError(error)}`);
-			}
-
-			lastError = error;
-			if (attempt === MAX_FETCH_ATTEMPTS) break;
-			onProgress?.(`Fetch attempt ${attempt} failed; retrying...`);
-			await waitForRetry(RETRY_DELAY_MS * attempt, timedSignal.signal);
-			if (timedSignal.didTimeout()) {
-				throw new Error(`webfetch timed out after ${timeoutSeconds}s`);
-			}
-			if (timedSignal.signal.aborted) {
-				throw new Error(`webfetch failed: ${describeFetchError(lastError)}`);
-			}
+	try {
+		return await retryWithSignal(() => fetchImpl(url, init), {
+			signal: timedSignal.signal,
+			onRetry: (attempt) => onProgress?.(`Fetch attempt ${attempt} failed; retrying...`),
+		});
+	} catch (error) {
+		if (timedSignal.didTimeout()) {
+			throw new Error(`webfetch timed out after ${timeoutSeconds}s`, { cause: error });
 		}
+		throw new Error(`webfetch failed: ${describeError(error)}`, { cause: error });
 	}
-
-	throw new Error(`webfetch failed: ${describeFetchError(lastError)}`);
 }
 
 function normalizeForFormat(content: string, kind: ContentKind, format: WebfetchFormat): string {

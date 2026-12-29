@@ -15,7 +15,7 @@ No extra configuration.
 
 ### `websearch`
 
-`websearch` calls the `exa` MCP server through Pi's built-in MCP support, so the server must be configured in `agent/mcp.json`:
+`websearch` wraps the `exa` MCP tool through Pi's built-in MCP support to add client-side `domains` filtering, normalized structured results, and retries for read-only search calls. Keep `exa` at the default `codemode` exposure so the model reaches search through `websearch` instead of a second direct MCP tool. The server must be configured in `agent/mcp.json`:
 
 ```json
 {

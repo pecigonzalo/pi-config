@@ -3,10 +3,13 @@ import { Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
 import {
 	clipText,
+	describeError,
 	formatTruncationNotice,
 	normalizeDomainFilters,
 	normalizeWhitespace,
 	persistFullOutput,
+	retryWithSignal,
+	sleepWithSignal,
 	truncateToolText,
 	validateHttpUrl,
 	WEB_TOOLS_NAMESPACE,
@@ -20,8 +23,6 @@ const EXA_SERVER_NAME = "exa";
 const EXA_SEARCH_TOOL = `mcp__${EXA_SERVER_NAME}__web_search_exa`;
 const MCP_READY_TIMEOUT_MS = 3000;
 const MCP_READY_POLL_MS = 100;
-const MAX_SEARCH_ATTEMPTS = 3;
-const SEARCH_RETRY_DELAY_MS = 250;
 
 export const WebsearchParams = Type.Object(
 	{
@@ -145,24 +146,26 @@ function normalizeObjective(objective: string | undefined, query: string): strin
 	return (trimmed && trimmed.length > 0 ? trimmed : query).slice(0, MAX_OBJECTIVE_CHARS);
 }
 
-function buildSearchError(message: string): Error {
+function buildSearchError(message: string, cause?: unknown): Error {
 	if (/not found|unknown tool|no such tool|unknown server/i.test(message)) {
 		return new Error(
 			`websearch requires the "${EXA_SERVER_NAME}" MCP server (url https://mcp.exa.ai/mcp) in mcp.json`,
+			{ cause },
 		);
 	}
 	if (/401|403|unauthorized|forbidden|auth/i.test(message)) {
 		return new Error(
 			`websearch authentication failed; check the "${EXA_SERVER_NAME}" server configuration in mcp.json`,
+			{ cause },
 		);
 	}
 	if (/429|rate limit/i.test(message)) {
-		return new Error("websearch rate limited by provider");
+		return new Error("websearch rate limited by provider", { cause });
 	}
 	if (!message.trim()) {
-		return new Error("websearch failed: MCP response contained no output");
+		return new Error("websearch failed: MCP response contained no output", { cause });
 	}
-	return new Error(`websearch failed: ${message}`);
+	return new Error(`websearch failed: ${message}`, { cause });
 }
 
 function extractOutcomeText(outcome: McpToolOutcome): string {
@@ -175,24 +178,6 @@ function extractOutcomeText(outcome: McpToolOutcome): string {
 
 function domainMatches(host: string, filter: string): boolean {
 	return host === filter || host.endsWith(`.${filter}`);
-}
-
-function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
-	return new Promise((resolve) => {
-		if (signal?.aborted) {
-			resolve();
-			return;
-		}
-		const onAbort = () => {
-			clearTimeout(timer);
-			resolve();
-		};
-		const timer = setTimeout(() => {
-			signal?.removeEventListener("abort", onAbort);
-			resolve();
-		}, ms);
-		signal?.addEventListener("abort", onAbort, { once: true });
-	});
 }
 
 /**
@@ -208,13 +193,9 @@ async function waitForMcpTool(
 	const deadline = Date.now() + timeoutMs;
 	while (!isRegistered()) {
 		if (Date.now() >= deadline || signal?.aborted) return isRegistered();
-		await sleep(MCP_READY_POLL_MS, signal);
+		await sleepWithSignal(MCP_READY_POLL_MS, signal);
 	}
 	return true;
-}
-
-function describeSearchError(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }
 
 function isNonRetryableSearchFailure(message: string): boolean {
@@ -229,23 +210,15 @@ async function callSearchWithRetry(
 	signal: AbortSignal | undefined,
 	onProgress?: (message: string) => void,
 ): Promise<McpToolOutcome> {
-	let lastError: unknown;
-	for (let attempt = 1; attempt <= MAX_SEARCH_ATTEMPTS; attempt++) {
-		try {
-			return await callTool(EXA_SEARCH_TOOL, args);
-		} catch (error) {
-			lastError = error;
-			const message = describeSearchError(error);
-			if (signal?.aborted || attempt === MAX_SEARCH_ATTEMPTS || isNonRetryableSearchFailure(message)) {
-				break;
-			}
-			onProgress?.(`Search attempt ${attempt} failed; retrying...`);
-			await sleep(SEARCH_RETRY_DELAY_MS * attempt, signal);
-			if (signal?.aborted) break;
-		}
+	try {
+		return await retryWithSignal(() => callTool(EXA_SEARCH_TOOL, args), {
+			signal,
+			shouldRetry: (error) => !isNonRetryableSearchFailure(describeError(error)),
+			onRetry: (attempt) => onProgress?.(`Search attempt ${attempt} failed; retrying...`),
+		});
+	} catch (error) {
+		throw buildSearchError(describeError(error), error);
 	}
-
-	throw buildSearchError(describeSearchError(lastError));
 }
 
 function parseSearchBlock(block: string): ParsedMcpSearchBlock | undefined {

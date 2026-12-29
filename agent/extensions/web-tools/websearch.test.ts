@@ -191,6 +191,25 @@ describe("executeWebsearch", () => {
 		expect(attempts).toBe(1);
 	});
 
+	test("does not retry after abort", async () => {
+		const controller = new AbortController();
+		controller.abort();
+		let attempts = 0;
+		await expect(
+			executeWebsearch(
+				{ query: "pi" },
+				{
+					signal: controller.signal,
+					callTool: async () => {
+						attempts++;
+						throw new Error("aborted");
+					},
+				},
+			),
+		).rejects.toThrow("websearch failed: aborted");
+		expect(attempts).toBe(1);
+	});
+
 	test("rejects invalid domain filters", async () => {
 		await expect(
 			executeWebsearch(

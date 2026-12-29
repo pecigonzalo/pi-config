@@ -15,6 +15,8 @@ export const MAX_TIMEOUT_SECONDS = 120;
 export const DEFAULT_FETCH_USER_AGENT = "pi-web-tools/0.1";
 export const OUTPUT_MAX_LINES = Math.min(DEFAULT_MAX_LINES, 700);
 export const OUTPUT_MAX_BYTES = Math.min(DEFAULT_MAX_BYTES, 30 * 1024);
+export const DEFAULT_RETRY_ATTEMPTS = 3;
+export const DEFAULT_RETRY_DELAY_MS = 250;
 
 export type ContentKind = "html" | "text" | "json" | "xml" | "unknown";
 
@@ -118,6 +120,61 @@ export function isTextLikeMime(mime: string): boolean {
 	if (mime === "application/xhtml+xml") return true;
 	if (mime === "image/svg+xml") return true;
 	return false;
+}
+
+export function describeError(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+export function sleepWithSignal(delayMs: number, signal: AbortSignal | undefined): Promise<void> {
+	return new Promise((resolve) => {
+		if (signal?.aborted) {
+			resolve();
+			return;
+		}
+
+		let timer: ReturnType<typeof setTimeout>;
+		const finish = () => {
+			clearTimeout(timer);
+			signal?.removeEventListener("abort", finish);
+			resolve();
+		};
+		timer = setTimeout(finish, delayMs);
+		signal?.addEventListener("abort", finish, { once: true });
+	});
+}
+
+export interface RetryOptions {
+	maxAttempts?: number;
+	delayMs?: number;
+	signal?: AbortSignal;
+	shouldRetry?: (error: unknown, attempt: number) => boolean;
+	onRetry?: (attempt: number, error: unknown) => void;
+}
+
+/**
+ * Retry an async operation with linear backoff until it succeeds, the attempt limit is reached,
+ * the caller aborts, or `shouldRetry` returns false.
+ */
+export async function retryWithSignal<T>(operation: () => Promise<T>, options: RetryOptions = {}): Promise<T> {
+	const maxAttempts = options.maxAttempts ?? DEFAULT_RETRY_ATTEMPTS;
+	const delayMs = options.delayMs ?? DEFAULT_RETRY_DELAY_MS;
+	let lastError: Error | undefined;
+
+	for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+		try {
+			return await operation();
+		} catch (error) {
+			lastError = error instanceof Error ? error : new Error(String(error));
+			if (attempt >= maxAttempts || options.signal?.aborted) break;
+			if (options.shouldRetry && !options.shouldRetry(error, attempt)) break;
+			options.onRetry?.(attempt, error);
+			await sleepWithSignal(delayMs * attempt, options.signal);
+			if (options.signal?.aborted) break;
+		}
+	}
+
+	throw lastError ?? new Error("retry operation did not run");
 }
 
 export function createTimedSignal(parentSignal: AbortSignal | undefined, timeoutSeconds: number): TimedSignal {
