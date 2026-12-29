@@ -2238,6 +2238,137 @@ describe("permissions extension sandbox lifecycle", () => {
 		expect(approvalTitles).toHaveLength(0);
 	});
 
+	it("treats the active sandbox temp dir as internal for filesystem tools", async () => {
+		const approvalTitles: string[] = [];
+		const harness = await createHarness({
+			mode: "workspace-write",
+			approvalSelection: "Block",
+			approvalTitles,
+		});
+		const target = path.join(harness.sandboxTmpDir, "scratch.txt");
+		const calls: Array<[string, Record<string, unknown>]> = [
+			["read", { path: target }],
+			["write", { path: target, content: "x\n" }],
+			["edit", { path: target, oldText: "x", newText: "y" }],
+			["grep", { path: target, pattern: "x" }],
+			["find", { path: harness.sandboxTmpDir }],
+			["ls", { path: harness.sandboxTmpDir }],
+			["code_intel", { path: target }],
+		];
+
+		for (const [toolName, input] of calls) {
+			expect(await callTool(harness, toolName, input)).toBeUndefined();
+		}
+		expect(approvalTitles).toHaveLength(0);
+	});
+
+	it("still asks for external paths outside the active sandbox temp dir", async () => {
+		const approvalTitles: string[] = [];
+		const harness = await createHarness({
+			mode: "workspace-write",
+			approvalSelection: "Block",
+			approvalTitles,
+		});
+		const outside = path.join(harness.sandboxTmpDir, "..", "outside.txt");
+
+		const result = (await callTool(harness, "write", { path: outside, content: "x\n" })) as
+			| { block?: boolean }
+			| undefined;
+
+		expect(result?.block).toBe(true);
+		expect(approvalTitles).toHaveLength(1);
+		expect(approvalTitles[0]).toContain("External path permission required");
+	});
+
+	it("scopes the temp dir exemption to the active session tmp dir", async () => {
+		const approvalTitles: string[] = [];
+		const harness = await createHarness({
+			mode: "workspace-write",
+			approvalSelection: "Block",
+			approvalTitles,
+			sandbox: { tmpDirMode: "session" },
+		});
+		const entries = await fs.readdir(harness.sandboxTmpDir);
+		const sessionName = entries.find((name) => name.startsWith("session-"));
+		if (!sessionName) throw new Error("Expected a session temp directory");
+		const sessionTmpDir = path.join(harness.sandboxTmpDir, sessionName);
+
+		expect(
+			await callTool(harness, "write", { path: path.join(sessionTmpDir, "scratch.txt"), content: "x\n" }),
+		).toBeUndefined();
+		expect(approvalTitles).toHaveLength(0);
+
+		await callTool(harness, "write", { path: path.join(harness.sandboxTmpDir, "shared.txt"), content: "x\n" });
+		expect(approvalTitles).toHaveLength(1);
+	});
+
+	it("keeps protected resource checks inside the sandbox temp dir", async () => {
+		const approvalTitles: string[] = [];
+		const harness = await createHarness({
+			mode: "workspace-write",
+			approvalSelection: "Allow once",
+			approvalTitles,
+		});
+
+		expect(await callTool(harness, "read", { path: path.join(harness.sandboxTmpDir, ".env") })).toBeUndefined();
+		expect(approvalTitles).toHaveLength(1);
+		expect(approvalTitles[0]).toContain(".env");
+	});
+
+	it("does not exempt a symlink that escapes the sandbox temp dir", async () => {
+		const approvalTitles: string[] = [];
+		const harness = await createHarness({
+			mode: "workspace-write",
+			approvalSelection: "Block",
+			approvalTitles,
+		});
+		const outside = path.join(path.dirname(harness.cwd), "outside.txt");
+		await fs.writeFile(outside, "x\n");
+		const link = path.join(harness.sandboxTmpDir, "escape.txt");
+		await fs.symlink(outside, link);
+
+		const result = (await callTool(harness, "read", { path: link })) as { block?: boolean } | undefined;
+
+		expect(result?.block).toBe(true);
+		expect(approvalTitles).toHaveLength(1);
+	});
+
+	it("keeps the external path check when the sandbox is not active", async () => {
+		const approvalTitles: string[] = [];
+		const harness = await createHarness({
+			mode: "workspace-write",
+			approvalSelection: "Block",
+			approvalTitles,
+			sandbox: { enabled: false },
+		});
+
+		const result = (await callTool(harness, "read", {
+			path: path.join(harness.sandboxTmpDir, "scratch.txt"),
+		})) as { block?: boolean } | undefined;
+
+		expect(result?.block).toBe(true);
+		expect(approvalTitles).toHaveLength(1);
+	});
+
+	it("allows read-only tools to reach the sandbox temp dir in plan mode", async () => {
+		const approvalTitles: string[] = [];
+		const harness = await createHarness({
+			mode: "plan",
+			approvalSelection: "Block",
+			approvalTitles,
+		});
+		const target = path.join(harness.sandboxTmpDir, "scratch.txt");
+
+		expect(await callTool(harness, "read", { path: target })).toBeUndefined();
+		expect(await callTool(harness, "ls", { path: harness.sandboxTmpDir })).toBeUndefined();
+		expect(approvalTitles).toHaveLength(0);
+
+		const blocked = (await callTool(harness, "write", { path: target, content: "x\n" })) as
+			| { block: true; reason: string }
+			| undefined;
+		expectBlocked(blocked, "Plan mode is read-only");
+	});
+
 	it("asks before bash env reads even when cat is allowed", async () => {
 		const approvalTitles: string[] = [];
 		const envDir = await fs.mkdtemp(path.join(os.tmpdir(), "perm-bash-env-hit-"));

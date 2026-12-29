@@ -244,6 +244,7 @@ import {
 	getPathInput,
 	isWorkspaceReadExempt,
 	matchRule,
+	pathMatchesPrefix,
 } from "./matching";
 import {
 	canAutoApproveParsedBash,
@@ -474,6 +475,22 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 
 	function activeSandboxState(): Extract<SandboxState, { kind: "active" }> | undefined {
 		return sandboxState.kind === "active" ? sandboxState : undefined;
+	}
+
+	/**
+	 * The active sandbox temp dir is scratch space that the bash sandbox already allows. Treat it
+	 * as internal for filesystem tools so every tool applies the same write and read rules to it.
+	 */
+	function getExternalToolPaths(
+		toolName: PermissionToolName,
+		input: PermissionToolInput,
+		ctx: ExtensionContext,
+	): string[] {
+		const externalPaths = getExternalPaths(toolName, input, ctx.cwd);
+		const active = activeSandboxState();
+		if (externalPaths.length === 0 || !active) return externalPaths;
+		const tmpDirRoot = canonicalizePathToken(active.execution.tmpDir, active.execution.cwd);
+		return externalPaths.filter((externalPath) => !pathMatchesPrefix(externalPath, tmpDirRoot));
 	}
 
 	function sandboxStatusText(): string {
@@ -2148,7 +2165,7 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 				// A protected read or write outside the workspace never overrides a hard external-path
 				// policy. The approval grants the protected file, not access outside the project.
 				if (rule.protectedAccess !== undefined && policy.externalPath === "block") {
-					const externalPaths = getExternalPaths(toolName, input, ctx.cwd);
+					const externalPaths = getExternalToolPaths(toolName, input, ctx);
 					if (externalPaths.length > 0) {
 						return applyExternalPathPolicy("block", toolName, input, externalPaths, projectRoot, ctx);
 					}
@@ -2202,7 +2219,7 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 				if (epa === "allow") return ALLOW_PERMISSION; // explicit bypass
 
 				const externalPolicy = epa === "inherit" ? policy.externalPath : epa;
-				const externalPaths = externalPolicy === "allow" ? [] : getExternalPaths(toolName, input, ctx.cwd);
+				const externalPaths = externalPolicy === "allow" ? [] : getExternalToolPaths(toolName, input, ctx);
 				if (externalPolicy !== "allow" && externalPaths.length > 0) {
 					const effectiveApprovals = [...persistentApprovals, ...sessionPathApprovals];
 					if (
@@ -2231,7 +2248,7 @@ export default function (pi: ExtensionAPI, dependencies: PermissionsExtensionDep
 
 		// No rule matched: check external path policy
 		if (policy.externalPath !== "allow") {
-			const externalPaths = getExternalPaths(toolName, input, ctx.cwd);
+			const externalPaths = getExternalToolPaths(toolName, input, ctx);
 			if (externalPaths.length > 0) {
 				const effectiveApprovals = [...persistentApprovals, ...sessionPathApprovals];
 				if (

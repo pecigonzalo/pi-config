@@ -44,6 +44,8 @@ When the OS sandbox is active, it is the boundary for shell commands, so bash do
 
 Bash writes are limited to the workspace, a session temporary directory, and regenerable user state: the platform cache directory, `~/.cache`, `~/.local/share`, `~/.local/state`, and `~/Library/Caches`. `~/.config` and `~/.local/bin` stay out on purpose. Add more with `sandbox.addAllowWrite`.
 
+While the sandbox is active, Pi's sandbox temp directory counts as internal for filesystem tools, so `read`, `write`, `edit`, `grep`, `find`, `ls`, and `code_intel` use it without an external-path prompt. Protected resource rules still apply, and plan mode still blocks writes and edits.
+
 A denied write is a policy decision, not a bug: ask the user instead of retrying with another path. Denials are reported as a `<sandbox_violations>` block at the end of the command output, because the OS layer cannot prompt while the command runs. Plan mode allows no writes apart from temporary state.
 
 ## Adding rules
