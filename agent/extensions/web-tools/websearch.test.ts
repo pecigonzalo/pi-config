@@ -142,6 +142,55 @@ describe("executeWebsearch", () => {
 		).rejects.toThrow("mcp.json");
 	});
 
+	test("retries once after a transport failure", async () => {
+		let attempts = 0;
+		const result = await executeWebsearch(
+			{ query: "pi" },
+			{
+				callTool: async () => {
+					attempts++;
+					if (attempts === 1) throw new Error("fetch failed");
+					return ok(searchText([DOC_BLOCK]));
+				},
+			},
+		);
+
+		expect(attempts).toBe(2);
+		expect(result.details.resultCount).toBe(1);
+	});
+
+	test("reports transport failure after retries", async () => {
+		let attempts = 0;
+		await expect(
+			executeWebsearch(
+				{ query: "pi" },
+				{
+					callTool: async () => {
+						attempts++;
+						throw new Error("socket hang up");
+					},
+				},
+			),
+		).rejects.toThrow("websearch failed: socket hang up");
+		expect(attempts).toBeGreaterThan(1);
+	});
+
+	test("does not retry missing MCP tool failures", async () => {
+		let attempts = 0;
+		await expect(
+			executeWebsearch(
+				{ query: "pi" },
+				{
+					callTool: async () => {
+						attempts++;
+						throw new Error("Tool mcp__exa__web_search_exa not found");
+					},
+				},
+			),
+		).rejects.toThrow("mcp.json");
+		expect(attempts).toBe(1);
+	});
+
 	test("rejects invalid domain filters", async () => {
 		await expect(
 			executeWebsearch(

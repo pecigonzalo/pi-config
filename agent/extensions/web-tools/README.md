@@ -4,8 +4,8 @@ Local Pi extension package for web-oriented read tools.
 
 ## Implemented
 
-- `webfetch`: read-only URL fetch + normalization into `markdown`, `text`, or `html`
-- `websearch`: web search through the built-in MCP integration (`mcp__exa__web_search_exa`) that returns normalized titles, URLs, and snippets
+- `webfetch`: read-only URL fetch + normalization into `markdown`, `text`, or `html`; retries transient transport errors and saves the normalized output to `fullOutputPath`
+- `websearch`: web search through the built-in MCP integration (`mcp__exa__web_search_exa`) that returns normalized titles, URLs, and snippets, and retries transient transport failures
 
 ## Configuration
 

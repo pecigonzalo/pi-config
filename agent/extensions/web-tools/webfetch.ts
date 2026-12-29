@@ -10,6 +10,7 @@ import {
 	decodeBuffer,
 	detectContentKind,
 	type ContentKind,
+	type TimedSignal,
 	formatTruncationNotice,
 	isTextLikeMime,
 	parseContentType,
@@ -25,6 +26,9 @@ import {
 } from "./shared";
 
 const MAX_FETCH_BYTES = 2 * 1024 * 1024; // 2MB raw response cap before normalization.
+const MAX_FETCH_ATTEMPTS = 3;
+const RETRY_DELAY_MS = 250;
+const MIN_PRIMARY_CONTENT_LENGTH = 200;
 
 export const WebfetchParams = Type.Object(
 	{
@@ -81,7 +85,9 @@ export const WebfetchOutput = Type.Object(
 		responseBytes: Type.Number({ description: "Bytes read from the response body" }),
 		responseTruncated: Type.Boolean({ description: "Whether the raw body hit the size cap" }),
 		fullOutputPath: Type.Optional(
-			Type.String({ description: "Temp file with the complete output when truncated" }),
+			Type.String({
+				description: "Temp file with the normalized output; read or grep it from codemode scripts",
+			}),
 		),
 		warnings: Type.Array(Type.String(), { description: "Non-fatal issues encountered while fetching" }),
 	},
@@ -116,11 +122,67 @@ function chooseOutputFormat(requested: WebfetchFormat | undefined, contentKind: 
 	return contentKind === "html" ? "markdown" : "text";
 }
 
+function htmlTextLength(html: string): number {
+	return normalizeWhitespace(html.replace(/<[^>]*>/g, " ").replace(/&[a-zA-Z0-9#]+;/g, " ")).length;
+}
+
+function largestSubstantialMatch(html: string, patterns: RegExp[]): string {
+	let primary = "";
+	let primaryLength = 0;
+	for (const pattern of patterns) {
+		for (const match of html.matchAll(pattern)) {
+			const length = htmlTextLength(match[0]);
+			if (length >= MIN_PRIMARY_CONTENT_LENGTH && length > primaryLength) {
+				primary = match[0];
+				primaryLength = length;
+			}
+		}
+	}
+	return primary;
+}
+
+function extractPrimaryContent(html: string): string {
+	const semanticContent = largestSubstantialMatch(html, [
+		/<main\b[^>]*>[\s\S]*?<\/main>/gi,
+		/<article\b[^>]*>[\s\S]*?<\/article>/gi,
+		/<([a-zA-Z][\w:-]*)\b[^>]*\brole\s*=\s*["']main["'][^>]*>[\s\S]*?<\/\1>/gi,
+	]);
+	if (semanticContent) return semanticContent;
+
+	return (
+		largestSubstantialMatch(html, [/<([a-zA-Z][\w:-]*)\b[^>]*\bid\s*=\s*["']content["'][^>]*>[\s\S]*?<\/\1>/gi]) ||
+		html
+	);
+}
+
+function removeElementsByAttributeValue(html: string, attributePattern: string, valuePattern: string): string {
+	const paired = new RegExp(
+		`<([a-zA-Z][\\w:-]*)\\b[^>]*${attributePattern}\\s*=\\s*(?:["']?(?:${valuePattern})["']?)[^>]*>[\\s\\S]*?<\\/\\1>`,
+		"gi",
+	);
+	return html.replace(paired, "");
+}
+
 function cleanHtml(html: string): string {
-	return html
-		.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
-		.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "")
-		.replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, "");
+	let cleaned = html;
+	for (const tag of ["script", "style", "noscript", "nav", "header", "footer", "aside", "form", "template", "svg"]) {
+		cleaned = cleaned.replace(new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>`, "gi"), "");
+	}
+
+	cleaned = removeElementsByAttributeValue(cleaned, "aria-hidden", "true");
+	cleaned = removeElementsByAttributeValue(
+		cleaned,
+		"role",
+		"banner|navigation|contentinfo|complementary|tooltip|search|dialog",
+	);
+	cleaned = cleaned.replace(/<[a-zA-Z][\w:-]*\b[^>]*\baria-hidden\s*=\s*["']?true["']?[^>]*>/gi, "");
+	cleaned = cleaned.replace(
+		/<[a-zA-Z][\w:-]*\b[^>]*\brole\s*=\s*["']?(?:banner|navigation|contentinfo|complementary|tooltip|search|dialog)["']?[^>]*>/gi,
+		"",
+	);
+	cleaned = cleaned.replace(/<img\b[^>]*\bsrc\s*=\s*(?:"data:[^"]*"|'data:[^']*'|data:[^\s>]*)[^>]*>/gi, "");
+	cleaned = cleaned.replace(/<a\b[^>]*>\s*<\/a>/gi, "");
+	return cleaned;
 }
 
 function safeCodePointToString(code: number): string | undefined {
@@ -157,22 +219,43 @@ function decodeHtmlEntities(input: string): string {
 }
 
 function htmlToMarkdown(html: string): string {
-	const cleaned = cleanHtml(html);
+	const cleaned = cleanHtml(extractPrimaryContent(html));
 	const markdown = turndownService.turndown(cleaned);
-	return normalizeWhitespace(markdown);
+	return normalizeWhitespace(markdown.replace(/\[[ \t]*\]\([^)]*\)/g, "").replace(/^#{1,6}[ \t]*$/gm, ""));
 }
 
 function markdownToText(markdown: string): string {
-	const withoutCodeFences = markdown
-		.replace(/```[\s\S]*?```/g, (block) => block.replace(/```[a-zA-Z0-9_-]*\n?/g, "").replace(/```/g, ""))
-		.replace(/`([^`]+)`/g, "$1");
+	const protectedValues: string[] = [];
+	const protect = (value: string): string => {
+		const token = `\uE000${protectedValues.length}\uE001`;
+		protectedValues.push(value);
+		return token;
+	};
 
-	const text = withoutCodeFences
-		.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-		.replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1 ($2)")
-		.replace(/^#{1,6}\s+/gm, "")
-		.replace(/^>\s?/gm, "")
-		.replace(/[*_~]/g, "");
+	let text = markdown.replace(/^(`{3,}|~{3,})[^\n]*\n[\s\S]*?^\1[ \t]*$/gm, (block) => protect(block));
+	text = text.replace(/(`+)([\s\S]*?)\1/g, (_match, _fence: string, code: string) => protect(code));
+	text = text.replace(
+		/!\[((?:\\.|[^\]\\])*)\]\((?:<([^>]*)>|((?:\\.|[^)\s])*))(?:\s+"(?:\\.|[^"])*")?\)/g,
+		(_match, alt: string) => alt,
+	);
+	text = text.replace(
+		/\[((?:\\.|[^\]\\])*)\]\((?:<([^>]*)>|((?:\\.|[^)\s])+))(?:\s+"(?:\\.|[^"])*")?\)/g,
+		(_match, label: string, angleUrl: string | undefined, plainUrl: string | undefined) => {
+			const url = (angleUrl ?? plainUrl ?? "").replace(/\\([<>()\\])/g, "$1");
+			return `${label} (${protect(url)})`;
+		},
+	);
+	text = text.replace(/\\([\\`*_{}\[\]()#+\-.!~>=])/g, (_match, char: string) => protect(char));
+
+	text = text
+		.replace(/^#{1,6}[ \t]+/gm, "")
+		.replace(/^>[ \t]?/gm, "")
+		.replace(/[*_]/g, "");
+
+	text = text.replace(
+		new RegExp(`\uE000(\\d+)\uE001`, "g"),
+		(_match, index: string) => protectedValues[Number(index)] ?? "",
+	);
 
 	return normalizeWhitespace(text);
 }
@@ -183,6 +266,64 @@ function extractTitle(html: string): string | undefined {
 	const decoded = decodeHtmlEntities(match[1]);
 	const normalized = normalizeWhitespace(decoded);
 	return normalized || undefined;
+}
+
+function describeFetchError(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+function waitForRetry(delayMs: number, signal: AbortSignal): Promise<void> {
+	return new Promise((resolve) => {
+		if (signal.aborted) {
+			resolve();
+			return;
+		}
+
+		let timer: ReturnType<typeof setTimeout>;
+		const finish = () => {
+			clearTimeout(timer);
+			signal.removeEventListener("abort", finish);
+			resolve();
+		};
+		timer = setTimeout(finish, delayMs);
+		signal.addEventListener("abort", finish, { once: true });
+	});
+}
+
+async function fetchWithRetry(
+	fetchImpl: (input: string | URL | Request, init?: RequestInit) => Promise<Response>,
+	url: string,
+	init: RequestInit,
+	timedSignal: TimedSignal,
+	timeoutSeconds: number,
+	onProgress?: (message: string) => void,
+): Promise<Response> {
+	let lastError: unknown;
+	for (let attempt = 1; attempt <= MAX_FETCH_ATTEMPTS; attempt++) {
+		try {
+			return await fetchImpl(url, init);
+		} catch (error) {
+			if (timedSignal.didTimeout()) {
+				throw new Error(`webfetch timed out after ${timeoutSeconds}s`);
+			}
+			if (timedSignal.signal.aborted) {
+				throw new Error(`webfetch failed: ${describeFetchError(error)}`);
+			}
+
+			lastError = error;
+			if (attempt === MAX_FETCH_ATTEMPTS) break;
+			onProgress?.(`Fetch attempt ${attempt} failed; retrying...`);
+			await waitForRetry(RETRY_DELAY_MS * attempt, timedSignal.signal);
+			if (timedSignal.didTimeout()) {
+				throw new Error(`webfetch timed out after ${timeoutSeconds}s`);
+			}
+			if (timedSignal.signal.aborted) {
+				throw new Error(`webfetch failed: ${describeFetchError(lastError)}`);
+			}
+		}
+	}
+
+	throw new Error(`webfetch failed: ${describeFetchError(lastError)}`);
 }
 
 function normalizeForFormat(content: string, kind: ContentKind, format: WebfetchFormat): string {
@@ -217,22 +358,21 @@ export async function executeWebfetch(
 	const timedSignal = createTimedSignal(options?.signal, timeoutSeconds);
 	try {
 		options?.onProgress?.(`Fetching ${parsedUrl.toString()}...`);
-		let response: Response;
-		try {
-			response = await fetchImpl(parsedUrl.toString(), {
+		const response = await fetchWithRetry(
+			fetchImpl,
+			parsedUrl.toString(),
+			{
 				signal: timedSignal.signal,
 				redirect: "follow",
 				headers: {
 					accept: "text/html, text/plain, application/json, application/xml;q=0.9, text/*;q=0.8, */*;q=0.1",
 					"user-agent": createToolUserAgent("webfetch"),
 				},
-			});
-		} catch (error) {
-			if (timedSignal.didTimeout()) {
-				throw new Error(`webfetch timed out after ${timeoutSeconds}s`);
-			}
-			throw new Error(`webfetch failed: ${error instanceof Error ? error.message : String(error)}`);
-		}
+			},
+			timedSignal,
+			timeoutSeconds,
+			options?.onProgress,
+		);
 
 		options?.onProgress?.(`HTTP ${response.status} received; normalizing...`);
 		const contentType = parseContentType(response.headers.get("content-type"));
@@ -276,7 +416,7 @@ export async function executeWebfetch(
 		const normalized = normalizeForFormat(decodedBody, contentKind, appliedFormat);
 		const outputSource = normalized || "(empty response body)";
 		const outputTruncation = truncateToolText(outputSource);
-		const fullOutputPath = outputTruncation.truncated ? await persistFullOutput(normalized, "webfetch") : undefined;
+		const fullOutputPath = await persistFullOutput(normalized, "webfetch");
 
 		if (bodyRead.truncated) {
 			warnings.push(
@@ -302,7 +442,9 @@ export async function executeWebfetch(
 		outputParts.push(outputTruncation.content);
 		const truncationNotice = formatTruncationNotice(outputTruncation);
 		if (truncationNotice) outputParts.push(truncationNotice);
-		if (fullOutputPath) outputParts.push(`[Full output saved to: ${fullOutputPath}]`);
+		if (outputTruncation.truncated && fullOutputPath) {
+			outputParts.push(`[Full output saved to: ${fullOutputPath}]`);
+		}
 
 		const details: WebfetchDetails = {
 			url: parsedUrl.toString(),
@@ -338,12 +480,13 @@ export function registerWebfetchTool(pi: ExtensionAPI) {
 		name: "webfetch",
 		label: "Web Fetch",
 		description:
-			"Fetch and normalize a single HTTP(S) URL in read-only mode. Supports markdown/text/html output with timeout and size limits.",
+			"Fetch and normalize a single HTTP(S) URL in read-only mode. Supports markdown/text/html output with timeout and size limits, and saves the normalized output to fullOutputPath.",
 		promptSnippet: "Fetch and normalize a specific URL into readable markdown, text, or html.",
 		promptGuidelines: [
 			"Use webfetch when you already have a specific URL and need to inspect its contents.",
 			'Use webfetch with format="markdown" or format="text" for readable extraction, and use format="html" only when raw markup is required.',
 			"Use webfetch for one URL at a time; webfetch is read-only and does not perform search or recursive browsing.",
+			"webfetch always returns fullOutputPath with the normalized output; in codemode, read or grep that file to slice large pages instead of printing whole documents.",
 		],
 		parameters: WebfetchParams,
 		outputSchema: WebfetchOutput,

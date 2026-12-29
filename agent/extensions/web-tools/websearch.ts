@@ -20,6 +20,8 @@ const EXA_SERVER_NAME = "exa";
 const EXA_SEARCH_TOOL = `mcp__${EXA_SERVER_NAME}__web_search_exa`;
 const MCP_READY_TIMEOUT_MS = 3000;
 const MCP_READY_POLL_MS = 100;
+const MAX_SEARCH_ATTEMPTS = 3;
+const SEARCH_RETRY_DELAY_MS = 250;
 
 export const WebsearchParams = Type.Object(
 	{
@@ -115,6 +117,7 @@ export type McpCallTool = (toolName: string, args: Record<string, unknown>) => P
 
 export interface WebsearchOptions {
 	callTool: McpCallTool;
+	signal?: AbortSignal;
 	onProgress?: (message: string) => void;
 }
 
@@ -208,6 +211,41 @@ async function waitForMcpTool(
 		await sleep(MCP_READY_POLL_MS, signal);
 	}
 	return true;
+}
+
+function describeSearchError(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+function isNonRetryableSearchFailure(message: string): boolean {
+	return /not found|unknown tool|no such tool|unknown server|401|403|unauthorized|forbidden|auth|429|rate limit/i.test(
+		message,
+	);
+}
+
+async function callSearchWithRetry(
+	callTool: McpCallTool,
+	args: Record<string, unknown>,
+	signal: AbortSignal | undefined,
+	onProgress?: (message: string) => void,
+): Promise<McpToolOutcome> {
+	let lastError: unknown;
+	for (let attempt = 1; attempt <= MAX_SEARCH_ATTEMPTS; attempt++) {
+		try {
+			return await callTool(EXA_SEARCH_TOOL, args);
+		} catch (error) {
+			lastError = error;
+			const message = describeSearchError(error);
+			if (signal?.aborted || attempt === MAX_SEARCH_ATTEMPTS || isNonRetryableSearchFailure(message)) {
+				break;
+			}
+			onProgress?.(`Search attempt ${attempt} failed; retrying...`);
+			await sleep(SEARCH_RETRY_DELAY_MS * attempt, signal);
+			if (signal?.aborted) break;
+		}
+	}
+
+	throw buildSearchError(describeSearchError(lastError));
 }
 
 function parseSearchBlock(block: string): ParsedMcpSearchBlock | undefined {
@@ -328,17 +366,17 @@ export async function executeWebsearch(
 	// The hosted Exa tool has no domain filter, so request extra results and filter client-side.
 	const requestedResults = domains.length > 0 ? MAX_LIMIT : appliedLimit;
 
-	let outcome: McpToolOutcome;
-	try {
-		options.onProgress?.("Searching the web...");
-		outcome = await options.callTool(EXA_SEARCH_TOOL, {
+	options.onProgress?.("Searching the web...");
+	const outcome = await callSearchWithRetry(
+		options.callTool,
+		{
 			query,
 			objective,
 			numResults: requestedResults,
-		});
-	} catch (error) {
-		throw buildSearchError(error instanceof Error ? error.message : String(error));
-	}
+		},
+		options.signal,
+		options.onProgress,
+	);
 
 	const text = extractOutcomeText(outcome);
 	if (outcome.isError) throw buildSearchError(text);
@@ -455,6 +493,7 @@ export function registerWebsearchTool(pi: ExtensionAPI) {
 				signal,
 			);
 			return executeWebsearch(params, {
+				signal,
 				onProgress: (message) => onUpdate?.({ content: [{ type: "text", text: message }], details: undefined }),
 				callTool: async (toolName, args) => {
 					const outcome = await ctx.executeTool(toolName, args, { signal });

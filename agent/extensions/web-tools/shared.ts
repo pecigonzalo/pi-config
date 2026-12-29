@@ -26,7 +26,7 @@ export const WEB_TOOLS_NAMESPACE = {
 	name: "web-tools",
 	description: "Read-only web access: fetch one URL or search the public web",
 	instructions:
-		"webfetch reads a single URL and normalizes it to markdown, text, or html. websearch finds candidate URLs with snippets; follow up with webfetch to read the best result. Both are read-only, bounded, and never modify files.",
+		"webfetch reads a single URL and normalizes it to markdown, text, or html. websearch finds candidate URLs with snippets; follow up with webfetch to read the best result. webfetch returns fullOutputPath with the normalized text so codemode scripts can read, grep, or slice it. Both are read-only, bounded, and never modify files.",
 };
 
 export interface TimedSignal {
